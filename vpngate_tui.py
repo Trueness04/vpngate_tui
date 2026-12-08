@@ -196,14 +196,14 @@ def parse_ovpn(cfg: str):
 def parse_api(text: str) -> list[dict]:
     """Parse VPN Gate API output and ordinary mirror CSVs defensively."""
     text = (text or "").lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
-    lines = [line for line in text.split("\\n") if line.strip() and not line.lstrip().startswith("*")]
+    lines = [line for line in text.split("\n") if line.strip() and not line.lstrip().startswith("*")]
     if not lines:
         return []
     parsed = list(csv.reader(lines))
     header_idx = None
     header = []
     for i, cells in enumerate(parsed):
-        names = [cell.strip().lstrip("#").strip().lstrip("\\ufeff") for cell in cells]
+        names = [cell.strip().lstrip("#").strip().lstrip("\ufeff") for cell in cells]
         folded = {name.casefold() for name in names}
         if "ip" in folded and ("openvpn_configdata_base64" in folded or "hostname" in folded):
             header_idx, header = i, names
