@@ -16,10 +16,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: vpngate-release
-  cancel-in-progress: false
-
 jobs:
   build:
     name: Build ${{ matrix.asset }}
