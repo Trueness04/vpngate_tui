@@ -458,9 +458,9 @@ def openvpn_base() -> Optional[list]:
 
     if os.name == "nt":
         candidates.extend([
-            r"C:\\Program Files\\OpenVPN\\bin\\openvpn.exe",
-            r"C:\\Program Files (x86)\\OpenVPN\\bin\\openvpn.exe",
-            r"C:\\OpenVPN\\bin\\openvpn.exe",
+            r"C:\Program Files\OpenVPN\bin\openvpn.exe",
+            r"C:\Program Files (x86)\OpenVPN\bin\openvpn.exe",
+            r"C:\OpenVPN\bin\openvpn.exe",
         ])
         # Discover Community edition installs registered by the Windows installer.
         try:
@@ -710,6 +710,7 @@ async def fetch_all(cfg: Config, mirrors: list[str], status: Callable[[str], Non
         async def one(base):
             try:
                 r = await c.get(base + "api/iphone/")
+                r.raise_for_status()
             except Exception as e:
                 FETCH_ERRORS.append(f"{base.split('//')[1].rstrip('/')}: {type(e).__name__}")
                 raise
@@ -1052,6 +1053,16 @@ class VPNGateApp(App):
         if not rows:
             self.set_status("Daily mirrors unavailable - trying HTTPS CSV snapshots…", True)
             rows = await fetch_snapshot_fallback(self.cfg, self.set_status)
+        if not rows and CACHE_FILE.exists():
+            try:
+                cached_rows = json.loads(CACHE_FILE.read_text(encoding="utf-8")).get("rows", [])
+                cached_rows = [row for row in cached_rows if row.get("IP")]
+                if cached_rows:
+                    rows = cached_rows
+                    self.set_status(f"Live sources unavailable - loaded {len(rows)} cached servers", True)
+                    self.notify("Using cached server list; refresh later for live data", severity="warning", timeout=8)
+            except Exception as exc:
+                FETCH_ERRORS.append(f"cache: {type(exc).__name__}")
         if not rows:
             self.set_status("No VPN Gate CSV source answered - loading fallback SSTP list…", True)
             rows = await fetch_sstp_fallback(self.cfg, self.set_status)
