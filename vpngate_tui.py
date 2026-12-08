@@ -199,14 +199,36 @@ def parse_ovpn(cfg: str):
 
 
 def parse_api(text: str) -> list[dict]:
-    lines = [l for l in text.replace("\r", "").split("\n") if l.strip() and not l.startswith("*")]
+    """Parse VPN Gate API output and ordinary mirror CSVs defensively."""
+    text = (text or "").lstrip("\\ufeff").replace("\\r\\n", "\\n").replace("\\r", "\\n")
+    lines = [line for line in text.split("\\n") if line.strip() and not line.lstrip().startswith("*")]
     if not lines:
         return []
-    header = [h.strip().lstrip("#") for h in lines[0].split(",")]
+    parsed = list(csv.reader(lines))
+    header_idx = None
+    header = []
+    for i, cells in enumerate(parsed):
+        names = [cell.strip().lstrip("#").strip().lstrip("\\ufeff") for cell in cells]
+        folded = {name.casefold() for name in names}
+        if "ip" in folded and ("openvpn_configdata_base64" in folded or "hostname" in folded):
+            header_idx, header = i, names
+            break
+    if header_idx is None:
+        return []
     rows = []
-    for row in csv.reader(lines[1:]):
-        if len(row) >= len(header):
-            rows.append(dict(zip(header, row)))
+    for cells in parsed[header_idx + 1:]:
+        if len(cells) < len(header):
+            continue
+        row = {key: value.strip() for key, value in zip(header, cells)}
+        # Normalize common header variations without discarding original fields.
+        aliases = {"ip": "IP", "hostname": "HostName", "countrylong": "CountryLong",
+                   "countryshort": "CountryShort", "openvpn_configdata_base64": "OpenVPN_ConfigData_Base64"}
+        for key, value in list(row.items()):
+            canonical = aliases.get(key.casefold())
+            if canonical and canonical not in row:
+                row[canonical] = value
+        if row.get("IP"):
+            rows.append(row)
     return rows
 
 
