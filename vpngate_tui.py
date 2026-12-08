@@ -436,44 +436,52 @@ async def stability_round(s: Server, cfg: Config):
 # ───────────────────────────── openvpn deep test / connect ─────────────────────────────
 
 def openvpn_base() -> Optional[list]:
-    """Find the OpenVPN command-line executable on Windows and Unix."""
+    """Locate and verify the OpenVPN Community CLI executable."""
     candidates = []
     override = os.environ.get("OPENVPN_PATH")
     if override:
         candidates.append(os.path.expandvars(os.path.expanduser(override.strip().strip('"'))))
 
-    for name in ("openvpn", "openvpn.exe"):
+    for name in ("openvpn.exe", "openvpn"):
         found = shutil.which(name)
         if found:
             candidates.append(found)
 
     if os.name == "nt":
-        where_exe = shutil.which("where.exe") or os.path.join(
-            os.environ.get("SystemRoot", r"C:\Windows"), "System32", "where.exe"
-        )
-        if os.path.isfile(where_exe):
-            try:
-                result = subprocess.run(
-                    [where_exe, "openvpn.exe"], capture_output=True, text=True,
-                    timeout=5, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
-                )
-                candidates.extend(line.strip() for line in result.stdout.splitlines() if line.strip())
-            except (OSError, subprocess.SubprocessError):
-                pass
+        # Ask Windows PATH resolver (the packaged app may have a different PATH).
+        system_root = os.environ.get("SystemRoot", r"C:\Windows")
+        where_exe = os.path.join(system_root, "System32", "where.exe")
+        try:
+            result = subprocess.run(
+                [where_exe, "openvpn.exe"], capture_output=True, text=True,
+                timeout=8, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            )
+            candidates.extend(x.strip() for x in result.stdout.splitlines() if x.strip())
+        except (OSError, subprocess.SubprocessError):
+            pass
 
-        roots = {
+        program_roots = {
             os.environ.get("ProgramFiles", r"C:\Program Files"),
             os.environ.get("ProgramW6432", r"C:\Program Files"),
             os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+            os.environ.get("LOCALAPPDATA", ""),
+            os.environ.get("ProgramData", r"C:\ProgramData"),
             r"C:\OpenVPN",
         }
-        for root in roots:
+        scan_roots = []
+        for root in filter(None, program_roots):
             candidates.extend([
                 os.path.join(root, "OpenVPN", "bin", "openvpn.exe"),
                 os.path.join(root, "OpenVPN", "openvpn.exe"),
-                os.path.join(root, "bin", "openvpn.exe"),
+                os.path.join(root, "OpenVPN Connect", "openvpn.exe"),
+                os.path.join(root, "OpenVPN Connect", "bin", "openvpn.exe"),
+            ])
+            scan_roots.extend([
+                os.path.join(root, "OpenVPN"),
+                os.path.join(root, "OpenVPN Connect"),
             ])
 
+        # Use registry install locations even when the product is listed as OpenVPN Connect.
         try:
             import winreg
             uninstall_path = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
@@ -482,29 +490,31 @@ def openvpn_base() -> Optional[list]:
                 for flag in ("KEY_WOW64_64KEY", "KEY_WOW64_32KEY")
                 if getattr(winreg, flag, 0)
             ]
-            for root in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+            for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
                 for view in views:
                     try:
-                        with winreg.OpenKey(root, uninstall_path, 0, winreg.KEY_READ | view) as root_key:
+                        with winreg.OpenKey(hive, uninstall_path, 0, winreg.KEY_READ | view) as root_key:
                             for n in range(winreg.QueryInfoKey(root_key)[0]):
                                 try:
                                     with winreg.OpenKey(root_key, winreg.EnumKey(root_key, n)) as key:
-                                        values = {}
+                                        vals = {}
                                         for value_name in ("DisplayName", "InstallLocation", "DisplayIcon"):
                                             try:
-                                                values[value_name] = winreg.QueryValueEx(key, value_name)[0]
+                                                vals[value_name] = winreg.QueryValueEx(key, value_name)[0]
                                             except OSError:
                                                 pass
-                                        display = str(values.get("DisplayName", "")).casefold()
-                                        if "openvpn" not in display or "connect" in display:
+                                        display = str(vals.get("DisplayName", "")).casefold()
+                                        if "openvpn" not in display:
                                             continue
-                                        install = str(values.get("InstallLocation", "")).strip().strip('"')
+                                        install = os.path.expandvars(str(vals.get("InstallLocation", "")).strip().strip('"'))
                                         if install:
+                                            scan_roots.append(install)
                                             candidates.extend([
-                                                os.path.join(install, "bin", "openvpn.exe"),
                                                 os.path.join(install, "openvpn.exe"),
+                                                os.path.join(install, "bin", "openvpn.exe"),
                                             ])
-                                        icon = str(values.get("DisplayIcon", "")).strip().strip('"')
+                                        icon = str(vals.get("DisplayIcon", "")).strip().strip('"')
+                                        icon = re.sub(r",\s*-?\d+$", "", icon)
                                         if icon.casefold().endswith("openvpn.exe"):
                                             candidates.append(icon)
                                 except OSError:
@@ -514,22 +524,44 @@ def openvpn_base() -> Optional[list]:
         except (ImportError, OSError):
             pass
 
+        # Bounded recursive search catches custom installation directories without
+        # walking entire user profiles or every drive.
+        for root in dict.fromkeys(scan_roots):
+            if not os.path.isdir(root):
+                continue
+            try:
+                for current, dirs, files in os.walk(root):
+                    depth = os.path.relpath(current, root).count(os.sep)
+                    dirs[:] = dirs if depth < 4 else []
+                    if "openvpn.exe" in {name.casefold() for name in files}:
+                        for name in files:
+                            if name.casefold() == "openvpn.exe":
+                                candidates.append(os.path.join(current, name))
+            except OSError:
+                continue
+
     seen = set()
     for candidate in candidates:
         if not candidate:
             continue
         candidate = os.path.abspath(os.path.expandvars(candidate.strip().strip('"')))
         key = os.path.normcase(candidate)
-        if key in seen:
+        if key in seen or not os.path.isfile(candidate):
             continue
         seen.add(key)
-        if os.path.isfile(candidate) and os.path.basename(candidate).casefold() in ("openvpn", "openvpn.exe"):
-            if os.name != "nt" and hasattr(os, "geteuid") and os.geteuid() != 0:
-                sudo = shutil.which("sudo")
-                if sudo:
-                    return [sudo, "-n", candidate]
-            return [candidate]
+        if os.path.basename(candidate).casefold() not in ("openvpn.exe", "openvpn"):
+            continue
+        try:
+            check = subprocess.run(
+                [candidate, "--version"], capture_output=True, text=True, timeout=6,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+            )
+            if check.returncode == 0 and "openvpn" in (check.stdout + check.stderr).casefold():
+                return [candidate]
+        except (OSError, subprocess.SubprocessError):
+            continue
     return None
+
 
 def write_cfg_files(s: Server):
     tmp = tempfile.mkdtemp(prefix="vgtui_")
