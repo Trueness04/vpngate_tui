@@ -787,37 +787,68 @@ async def fetch_all(cfg: Config, mirrors: list[str], status: Callable[[str], Non
 
 
 # Stable HTTPS snapshots: do not depend solely on the daily HTTP mirror directory.
-SNAPSHOT_CSV_URLS = [
+SNAPSHOT_URLS = [
+    "https://raw.githubusercontent.com/GeorgeXie2333/vpngate-list-mirror/main/data/servers.json",
     "https://raw.githubusercontent.com/GeorgeXie2333/vpngate-list-mirror/main/data/vpngate.csv",
     "https://raw.githubusercontent.com/AbolDev/vpngate-mirror/main/vpngate.csv",
-    "https://cdn.jsdelivr.net/gh/GeorgeXie2333/vpngate-list-mirror@main/data/vpngate.csv",
+    "https://cdn.jsdelivr.net/gh/GeorgeXie2333/vpngate-list-mirror@main/data/servers.json",
+    "https://fastly.jsdelivr.net/gh/GeorgeXie2333/vpngate-list-mirror@main/data/servers.json",
+    "https://gcore.jsdelivr.net/gh/GeorgeXie2333/vpngate-list-mirror@main/data/servers.json",
+    "https://testingcf.jsdelivr.net/gh/GeorgeXie2333/vpngate-list-mirror@main/data/servers.json",
+    "https://quantil.jsdelivr.net/gh/GeorgeXie2333/vpngate-list-mirror@main/data/servers.json",
     "https://cdn.jsdelivr.net/gh/AbolDev/vpngate-mirror@main/vpngate.csv",
 ]
 
 
+def parse_snapshot_json(payload: str) -> list[dict]:
+    data = json.loads(payload)
+    servers = data.get("servers", []) if isinstance(data, dict) else []
+    rows = []
+    for item in servers:
+        if not isinstance(item, dict):
+            continue
+        row = {
+            "IP": str(item.get("ip") or "").strip(),
+            "HostName": str(item.get("hostname") or ""),
+            "CountryLong": str(item.get("country_name") or ""),
+            "CountryShort": str(item.get("country_code") or ""),
+            "OpenVPN_ConfigData_Base64": str(item.get("openvpn_config_base64") or ""),
+            "Score": str(item.get("score") or 0),
+            "Ping": str(item.get("ping") or 0),
+            "Speed": str(item.get("speed") or 0),
+            "NumVpnSessions": str(item.get("num_vpn_sessions") or 0),
+            "Uptime": str(item.get("uptime") or 0),
+            "TotalUsers": str(item.get("total_users") or 0),
+            "TotalTraffic": str(item.get("total_traffic") or 0),
+            "LogType": str(item.get("log_type") or ""),
+            "Operator": str(item.get("operator") or ""),
+            "Message": str(item.get("message") or ""),
+        }
+        if row["IP"] and row["OpenVPN_ConfigData_Base64"]:
+            rows.append(row)
+    return rows
+
+
 async def fetch_snapshot_fallback(cfg: Config, status: Callable[[str], None]) -> list[dict]:
-    """Fetch a maintained HTTPS CSV snapshot when the daily HTTP mirrors fail."""
+    """Fetch maintained HTTPS VPN Gate snapshots before volatile IP mirrors."""
     async with httpx.AsyncClient(
         proxy=cfg.proxy,
-        timeout=httpx.Timeout(35, connect=12),
+        timeout=httpx.Timeout(22, connect=8),
         follow_redirects=True,
         headers=UA,
     ) as client:
-        for url in SNAPSHOT_CSV_URLS:
+        for url in SNAPSHOT_URLS:
+            host = url.split("/")[2]
             try:
                 response = await client.get(url)
                 response.raise_for_status()
-                rows = parse_api(response.text)
-                valid = [
-                    row for row in rows
-                    if row.get("IP") and row.get("OpenVPN_ConfigData_Base64")
-                ]
-                if valid:
-                    status(f"HTTPS snapshot fallback: {len(valid)} servers")
-                    return valid
-                FETCH_ERRORS.append(f"snapshot {url.split('/')[2]}: invalid/empty CSV")
+                rows = parse_snapshot_json(response.text) if url.endswith(".json") else parse_api(response.text)
+                if rows:
+                    status(f"VPN Gate HTTPS source {host}: {len(rows)} servers")
+                    return rows
+                FETCH_ERRORS.append(f"snapshot {host}: HTTP {response.status_code}, no valid servers")
             except Exception as exc:
-                FETCH_ERRORS.append(f"snapshot {url.split('/')[2]}: {type(exc).__name__}")
+                FETCH_ERRORS.append(f"snapshot {host}: {type(exc).__name__}")
     return []
 
 
@@ -1085,15 +1116,18 @@ class VPNGateApp(App):
             self._ingest(rows)
             self.set_status(f"Imported {len(rows)} servers from file")
             return
-        mirrors = await discover_mirrors(self.cfg, self.set_status)
-        self.mirrors = mirrors
-        self.mirror_stats = (0, len(mirrors))
-        self.set_status(f"Found {len(mirrors)} mirror addresses - fetching…", True)
-        rows, ok = await fetch_all(self.cfg, mirrors, self.set_status)
-        self.mirror_stats = (ok, len(mirrors))
+        # HTTPS snapshot feeds first: daily mirror IPs rotate and cached addresses go stale.
+        self.set_status("Fetching VPN Gate server list from HTTPS sources…", True)
+        rows = await fetch_snapshot_fallback(self.cfg, self.set_status)
+        ok = 0
+        mirrors = []
         if not rows:
-            self.set_status("Daily mirrors unavailable - trying HTTPS CSV snapshots…", True)
-            rows = await fetch_snapshot_fallback(self.cfg, self.set_status)
+            mirrors = await discover_mirrors(self.cfg, self.set_status)
+            self.mirrors = mirrors
+            self.mirror_stats = (0, len(mirrors))
+            self.set_status(f"HTTPS sources unavailable - trying {len(mirrors)} mirror addresses…", True)
+            rows, ok = await fetch_all(self.cfg, mirrors, self.set_status)
+            self.mirror_stats = (ok, len(mirrors))
         if not rows and CACHE_FILE.exists():
             try:
                 cached_rows = json.loads(CACHE_FILE.read_text(encoding="utf-8")).get("rows", [])
