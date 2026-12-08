@@ -436,15 +436,11 @@ async def stability_round(s: Server, cfg: Config):
 # ───────────────────────────── openvpn deep test / connect ─────────────────────────────
 
 def openvpn_base() -> Optional[list]:
-    """Locate the OpenVPN CLI, including Windows installs not added to PATH.
-
-    OPENVPN_PATH can explicitly point to openvpn.exe/openvpn.
-    OpenVPN Connect's GUI executable is not a substitute for the CLI.
-    """
+    """Find the OpenVPN command-line executable on Windows and Unix."""
     candidates = []
     override = os.environ.get("OPENVPN_PATH")
     if override:
-        candidates.append(os.path.expandvars(os.path.expanduser(override.strip('"'))))
+        candidates.append(os.path.expandvars(os.path.expanduser(override.strip().strip('"'))))
 
     for name in ("openvpn", "openvpn.exe"):
         found = shutil.which(name)
@@ -452,49 +448,88 @@ def openvpn_base() -> Optional[list]:
             candidates.append(found)
 
     if os.name == "nt":
-        candidates.extend([
-            r"C:\Program Files\OpenVPN\bin\openvpn.exe",
-            r"C:\Program Files (x86)\OpenVPN\bin\openvpn.exe",
-            r"C:\OpenVPN\bin\openvpn.exe",
-        ])
-        # Discover Community edition installs registered by the Windows installer.
+        where_exe = shutil.which("where.exe") or os.path.join(
+            os.environ.get("SystemRoot", r"C:\Windows"), "System32", "where.exe"
+        )
+        if os.path.isfile(where_exe):
+            try:
+                result = subprocess.run(
+                    [where_exe, "openvpn.exe"], capture_output=True, text=True,
+                    timeout=5, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                )
+                candidates.extend(line.strip() for line in result.stdout.splitlines() if line.strip())
+            except (OSError, subprocess.SubprocessError):
+                pass
+
+        roots = {
+            os.environ.get("ProgramFiles", r"C:\Program Files"),
+            os.environ.get("ProgramW6432", r"C:\Program Files"),
+            os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+            r"C:\OpenVPN",
+        }
+        for root in roots:
+            candidates.extend([
+                os.path.join(root, "OpenVPN", "bin", "openvpn.exe"),
+                os.path.join(root, "OpenVPN", "openvpn.exe"),
+                os.path.join(root, "bin", "openvpn.exe"),
+            ])
+
         try:
             import winreg
-            uninstall_roots = (
-                (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall"),
-                (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall"),
-                (winreg.HKEY_CURRENT_USER, r"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall"),
-            )
-            for root, key_path in uninstall_roots:
-                try:
-                    with winreg.OpenKey(root, key_path) as root_key:
-                        for n in range(winreg.QueryInfoKey(root_key)[0]):
-                            try:
-                                with winreg.OpenKey(root_key, winreg.EnumKey(root_key, n)) as key:
-                                    name, _ = winreg.QueryValueEx(key, "DisplayName")
-                                    if "openvpn" not in str(name).casefold() or "connect" in str(name).casefold():
-                                        continue
-                                    try:
-                                        install, _ = winreg.QueryValueEx(key, "InstallLocation")
-                                        candidates.extend([
-                                            os.path.join(install, "bin", "openvpn.exe"),
-                                            os.path.join(install, "openvpn.exe"),
-                                        ])
-                                    except OSError:
-                                        pass
-                            except OSError:
-                                continue
-                except OSError:
-                    continue
-        except ImportError:
+            uninstall_path = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
+            views = [0] + [
+                getattr(winreg, flag, 0)
+                for flag in ("KEY_WOW64_64KEY", "KEY_WOW64_32KEY")
+                if getattr(winreg, flag, 0)
+            ]
+            for root in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+                for view in views:
+                    try:
+                        with winreg.OpenKey(root, uninstall_path, 0, winreg.KEY_READ | view) as root_key:
+                            for n in range(winreg.QueryInfoKey(root_key)[0]):
+                                try:
+                                    with winreg.OpenKey(root_key, winreg.EnumKey(root_key, n)) as key:
+                                        values = {}
+                                        for value_name in ("DisplayName", "InstallLocation", "DisplayIcon"):
+                                            try:
+                                                values[value_name] = winreg.QueryValueEx(key, value_name)[0]
+                                            except OSError:
+                                                pass
+                                        display = str(values.get("DisplayName", "")).casefold()
+                                        if "openvpn" not in display or "connect" in display:
+                                            continue
+                                        install = str(values.get("InstallLocation", "")).strip().strip('"')
+                                        if install:
+                                            candidates.extend([
+                                                os.path.join(install, "bin", "openvpn.exe"),
+                                                os.path.join(install, "openvpn.exe"),
+                                            ])
+                                        icon = str(values.get("DisplayIcon", "")).strip().strip('"')
+                                        if icon.casefold().endswith("openvpn.exe"):
+                                            candidates.append(icon)
+                                except OSError:
+                                    continue
+                    except OSError:
+                        continue
+        except (ImportError, OSError):
             pass
 
-    exe = next((os.path.abspath(p) for p in candidates if p and os.path.isfile(p)), None)
-    if not exe:
-        return None
-    if os.name != "nt" and hasattr(os, "geteuid") and os.geteuid() != 0 and shutil.which("sudo"):
-        return [shutil.which("sudo"), "-n", exe]
-    return [exe]
+    seen = set()
+    for candidate in candidates:
+        if not candidate:
+            continue
+        candidate = os.path.abspath(os.path.expandvars(candidate.strip().strip('"')))
+        key = os.path.normcase(candidate)
+        if key in seen:
+            continue
+        seen.add(key)
+        if os.path.isfile(candidate) and os.path.basename(candidate).casefold() in ("openvpn", "openvpn.exe"):
+            if os.name != "nt" and hasattr(os, "geteuid") and os.geteuid() != 0:
+                sudo = shutil.which("sudo")
+                if sudo:
+                    return [sudo, "-n", candidate]
+            return [candidate]
+    return None
 
 def write_cfg_files(s: Server):
     tmp = tempfile.mkdtemp(prefix="vgtui_")
@@ -1305,7 +1340,7 @@ class VPNGateApp(App):
 
     def action_deep_top(self):
         if not openvpn_base():
-            return self.notify("openvpn is not installed", severity="error")
+            return self.notify("OpenVPN CLI not found. Install OpenVPN Community (not Connect only), or set OPENVPN_PATH to openvpn.exe.", severity="error", timeout=10)
         self.run_worker(self._run_deep(None), group="test", exclusive=True)
 
     def action_deep_one(self):
@@ -1336,7 +1371,7 @@ class VPNGateApp(App):
 
     async def _auto_best(self):
         if not openvpn_base():
-            return self.notify("openvpn is not installed - auto connect needs it", severity="error")
+            return self.notify("OpenVPN CLI not found. Install OpenVPN Community (not Connect only), or set OPENVPN_PATH to openvpn.exe.", severity="error", timeout=10)
         if not any(s.tested for s in self.servers.values()):
             await self._run_quick()
         cands = sorted([s for s in self.servers.values() if s.tested and s.ovpn_ok and s.ip not in self.black], key=lambda s: -s.final)[:8]
