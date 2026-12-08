@@ -563,6 +563,87 @@ def openvpn_base() -> Optional[list]:
     return None
 
 
+
+def windows_openvpn_frontend() -> Optional[tuple[str, str]]:
+    """Return (frontend, executable) for installed Windows OpenVPN desktop clients."""
+    if os.name != "nt":
+        return None
+    roots = [
+        os.environ.get("ProgramFiles", r"C:\Program Files"),
+        os.environ.get("ProgramW6432", r"C:\Program Files"),
+        os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+        os.environ.get("LOCALAPPDATA", ""),
+    ]
+    candidates = []
+    for root in filter(None, roots):
+        candidates.extend([
+            ("gui", os.path.join(root, "OpenVPN", "bin", "openvpn-gui.exe")),
+            ("connect", os.path.join(root, "OpenVPN Connect", "OpenVPNConnect.exe")),
+        ])
+    # Also inspect PATH for portable/custom installations.
+    for exe, kind in (("openvpn-gui.exe", "gui"), ("OpenVPNConnect.exe", "connect")):
+        found = shutil.which(exe)
+        if found:
+            candidates.insert(0, (kind, found))
+    for kind, path in candidates:
+        if os.path.isfile(path):
+            return kind, path
+    return None
+
+
+def connect_with_windows_frontend(s: Server) -> tuple[bool, str]:
+    """Import/connect a profile through the installed OpenVPN desktop application."""
+    frontend = windows_openvpn_frontend()
+    if not frontend:
+        return False, "No supported OpenVPN desktop app found"
+    kind, app = frontend
+    if not s.ovpn:
+        return False, "This server has no OpenVPN profile"
+    try:
+        if kind == "gui":
+            config_dir = Path(os.environ.get("USERPROFILE", str(Path.home()))) / "OpenVPN" / "config"
+            config_dir.mkdir(parents=True, exist_ok=True)
+            profile_name = safe_name(s, False)
+            if not profile_name.lower().endswith(".ovpn"):
+                profile_name += ".ovpn"
+            target = config_dir / profile_name
+            target.write_text(s.ovpn, encoding="utf-8")
+            subprocess.Popen(
+                [app, "--connect", profile_name],
+                cwd=str(Path(app).parent),
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            return True, f"Sent connection to OpenVPN GUI: {profile_name}"
+
+        # OpenVPN Connect has a documented Windows app CLI for importing profiles.
+        # Its current CLI has no direct connect command; use the documented support
+        # shortcut extension after importing and obtaining the generated profile ID.
+        tmp, cfgp, _authp = write_cfg_files(s)
+        profile_name = f"VPN Gate {s.ip}"
+        try:
+            imported = subprocess.run(
+                [app, f"--import-profile={cfgp}", f"--name={profile_name}",
+                 "--username=vpn", "--password=vpn"],
+                capture_output=True, text=True, timeout=30,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            output = (imported.stdout or "") + "\n" + (imported.stderr or "")
+            match = re.search(r'"id"\s*:\s*"([^"]+)"', output)
+            if imported.returncode != 0 or not match:
+                return False, "OpenVPN Connect could not import the profile: " + output.strip()[-180:]
+            connected = subprocess.run(
+                [app, f"--connect-shortcut={match.group(1)}"],
+                capture_output=True, text=True, timeout=20,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            if connected.returncode != 0:
+                return False, "OpenVPN Connect imported the profile but did not start it: " + (connected.stderr or connected.stdout)[-180:]
+            return True, f"Profile imported and connection requested in OpenVPN Connect: {profile_name}"
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    except Exception as exc:
+        return False, f"OpenVPN app launch failed: {type(exc).__name__}: {exc}"
+
 def write_cfg_files(s: Server):
     tmp = tempfile.mkdtemp(prefix="vgtui_")
     cfgp, authp = os.path.join(tmp, "c.ovpn"), os.path.join(tmp, "auth.txt")
@@ -1406,14 +1487,14 @@ class VPNGateApp(App):
 
     def action_deep_top(self):
         if not openvpn_base():
-            return self.notify("OpenVPN CLI not found. Install OpenVPN Community (not Connect only), or set OPENVPN_PATH to openvpn.exe.", severity="error", timeout=10)
+            return self.notify("Real deep testing needs the OpenVPN engine. You can still connect through the installed OpenVPN desktop app.", severity="warning", timeout=10)
         self.run_worker(self._run_deep(None), group="test", exclusive=True)
 
     def action_deep_one(self):
         s = self.current()
         if s:
             if not openvpn_base():
-                return self.notify("openvpn is not installed", severity="error")
+                return self.notify("Real deep testing needs the OpenVPN engine. Use Connect now to open this profile in your installed OpenVPN app.", severity="warning", timeout=10)
             self.run_worker(self._run_deep([s]), group="test", exclusive=True)
 
     async def _run_deep(self, targets):
@@ -1436,11 +1517,16 @@ class VPNGateApp(App):
         self.run_worker(self._auto_best(), group="test", exclusive=True)
 
     async def _auto_best(self):
-        if not openvpn_base():
-            return self.notify("OpenVPN CLI not found. Install OpenVPN Community (not Connect only), or set OPENVPN_PATH to openvpn.exe.", severity="error", timeout=10)
         if not any(s.tested for s in self.servers.values()):
             await self._run_quick()
         cands = sorted([s for s in self.servers.values() if s.tested and s.ovpn_ok and s.ip not in self.black], key=lambda s: -s.final)[:8]
+        if not openvpn_base():
+            if not cands:
+                return self.notify("No tested OpenVPN servers available yet", severity="warning")
+            if os.name == "nt":
+                ok, message = connect_with_windows_frontend(cands[0])
+                return self.notify(message, severity="information" if ok else "error", timeout=10)
+            return self.notify("Connecting requires an installed OpenVPN desktop app or engine", severity="error", timeout=10)
         for i, s in enumerate(cands, 1):
             self.set_status(f"Auto-best: trying {s.ip} ({s.country}) {i}/{len(cands)}…", True)
             await deep_test(s, self.cfg, speed=False)
@@ -1503,7 +1589,10 @@ class VPNGateApp(App):
     def connect_now(self, s: Server):
         base = openvpn_base()
         if not base:
-            return self.notify("openvpn is not installed", severity="error")
+            if os.name == "nt":
+                ok, message = connect_with_windows_frontend(s)
+                return self.notify(message, severity="information" if ok else "error", timeout=10)
+            return self.notify("No compatible OpenVPN application or engine was found", severity="error", timeout=10)
         tmp, cfgp, authp = write_cfg_files(s)
         with self.suspend():
             print(f"\n=== Connecting to {s.country} {s.ip} ({s.proto}:{s.port}) - Ctrl+C to disconnect ===\n")
