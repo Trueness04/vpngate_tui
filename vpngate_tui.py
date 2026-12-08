@@ -674,6 +674,42 @@ async def fetch_all(cfg: Config, mirrors: list[str], status: Callable[[str], Non
     return list(rows.values()), ok_mirrors
 
 
+
+# Stable HTTPS snapshots: do not depend solely on the daily HTTP mirror directory.
+SNAPSHOT_CSV_URLS = [
+    "https://raw.githubusercontent.com/GeorgeXie2333/vpngate-list-mirror/main/data/vpngate.csv",
+    "https://raw.githubusercontent.com/AbolDev/vpngate-mirror/main/vpngate.csv",
+    "https://cdn.jsdelivr.net/gh/GeorgeXie2333/vpngate-list-mirror@main/data/vpngate.csv",
+    "https://cdn.jsdelivr.net/gh/AbolDev/vpngate-mirror@main/vpngate.csv",
+]
+
+
+async def fetch_snapshot_fallback(cfg: Config, status: Callable[[str], None]) -> list[dict]:
+    """Fetch a maintained HTTPS CSV snapshot when the daily HTTP mirrors fail."""
+    async with httpx.AsyncClient(
+        proxy=cfg.proxy,
+        timeout=httpx.Timeout(35, connect=12),
+        follow_redirects=True,
+        headers=UA,
+    ) as client:
+        for url in SNAPSHOT_CSV_URLS:
+            try:
+                response = await client.get(url)
+                response.raise_for_status()
+                rows = parse_api(response.text)
+                valid = [
+                    row for row in rows
+                    if row.get("IP") and row.get("OpenVPN_ConfigData_Base64")
+                ]
+                if valid:
+                    status(f"HTTPS snapshot fallback: {len(valid)} servers")
+                    return valid
+                FETCH_ERRORS.append(f"snapshot {url.split('/')[2]}: invalid/empty CSV")
+            except Exception as exc:
+                FETCH_ERRORS.append(f"snapshot {url.split('/')[2]}: {type(exc).__name__}")
+    return []
+
+
 # ───────────────────────────── persistence ─────────────────────────────
 
 class History:
@@ -942,7 +978,10 @@ class VPNGateApp(App):
         rows, ok = await fetch_all(self.cfg, mirrors, self.set_status)
         self.mirror_stats = (ok, len(mirrors))
         if not rows:
-            self.set_status("No mirror answered - loading fallback SSTP list…", True)
+            self.set_status("Daily mirrors unavailable - trying HTTPS CSV snapshots…", True)
+            rows = await fetch_snapshot_fallback(self.cfg, self.set_status)
+        if not rows:
+            self.set_status("No VPN Gate CSV source answered - loading fallback SSTP list…", True)
             rows = await fetch_sstp_fallback(self.cfg, self.set_status)
             if rows:
                 self.notify(f"Mirrors dead: using fallback SSTP list ({len(rows)} servers, SSTP only)", severity="warning", timeout=8)
