@@ -877,6 +877,7 @@ class VPNGateApp(App):
         Binding("f", "fav", "★ Fav"),
         Binding("x", "black", "Blacklist", show=False),
         Binding("p", "cycle_filter", "Filter"),
+        Binding("n", "country", "Country"),
         Binding("e", "export", "Export", show=False),
         Binding("c", "copy_ip", "Copy IP", show=False),
         Binding("ctrl+s", "save_top", "Save top10", show=False),
@@ -897,6 +898,7 @@ class VPNGateApp(App):
         self.fav, self.black = load_prefs()
         self.history = History(DB_FILE)
         self.filter_idx, self.sort_key, self.query = 0, "1", ""
+        self.country_filter = ""
         self.selected_ip: Optional[str] = None
         self.dirty = False
         self.mirror_stats = (0, 0)
@@ -932,7 +934,8 @@ class VPNGateApp(App):
         self.query_one("#status", Static).update(
             Text(f" {msg}   │   servers {len(self.servers)} · tested {n_t} · mirrors OK {self.mirror_stats[0]}/{self.mirror_stats[1]}"
                  f" · sort: {SORTS[self.sort_key]}"))
-        self.query_one("#filterinfo", Static).update(Text(f"Filter: {FILTERS[self.filter_idx]}"))
+        country = self.country_filter or "All countries"
+        self.query_one("#filterinfo", Static).update(Text(f"Filter: {FILTERS[self.filter_idx]} · {country}"))
 
     def progress(self, done: int, total: int):
         bar = self.query_one("#prog", ProgressBar)
@@ -1009,6 +1012,8 @@ class VPNGateApp(App):
         q, f = self.query.lower(), FILTERS[self.filter_idx]
         out = []
         for s in self.servers.values():
+            if self.country_filter and s.country.casefold() != self.country_filter.casefold():
+                continue
             if (s.ip in self.black) != (f == "Blacklist"):
                 continue
             if q and q not in f"{s.country} {s.cc} {s.ip} {s.host}".lower():
@@ -1128,6 +1133,21 @@ class VPNGateApp(App):
     def action_cycle_filter(self):
         self.filter_idx = (self.filter_idx + 1) % len(FILTERS)
         self.dirty = True
+
+    def action_country(self):
+        countries = sorted({s.country for s in self.servers.values() if s.country and s.country != "?"}, key=str.casefold)
+        entries = [("all", f"🌐 All countries ({len(self.servers)} servers)")]
+        entries += [(f"country:{name}", f"{flag(next((s.cc for s in self.servers.values() if s.country == name), ''))} {name} ({sum(1 for s in self.servers.values() if s.country == name)})") for name in countries]
+        if not countries:
+            return self.notify("No country data loaded. Refresh or import a VPN Gate CSV.", severity="warning")
+        self.push_screen(MenuScreen("Select country", entries), self._country_result)
+
+    def _country_result(self, key):
+        if key is None:
+            return
+        self.country_filter = "" if key == "all" else key.removeprefix("country:")
+        self.dirty = True
+        self.notify(f"Country: {self.country_filter or 'All countries'}", timeout=3)
 
     def action_sort(self, key: str):
         self.sort_key = key
