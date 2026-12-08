@@ -419,18 +419,65 @@ async def stability_round(s: Server, cfg: Config):
 # ───────────────────────────── openvpn deep test / connect ─────────────────────────────
 
 def openvpn_base() -> Optional[list]:
-    exe = shutil.which("openvpn")
-    if not exe and os.name == "nt":
-        for p in (r"C:\Program Files\OpenVPN\bin\openvpn.exe", r"C:\Program Files (x86)\OpenVPN\bin\openvpn.exe"):
-            if os.path.exists(p):
-                exe = p
+    """Locate the OpenVPN CLI, including Windows installs not added to PATH.
+
+    OPENVPN_PATH can explicitly point to openvpn.exe/openvpn.
+    OpenVPN Connect's GUI executable is not a substitute for the CLI.
+    """
+    candidates = []
+    override = os.environ.get("OPENVPN_PATH")
+    if override:
+        candidates.append(os.path.expandvars(os.path.expanduser(override.strip('"'))))
+
+    for name in ("openvpn", "openvpn.exe"):
+        found = shutil.which(name)
+        if found:
+            candidates.append(found)
+
+    if os.name == "nt":
+        candidates.extend([
+            r"C:\\Program Files\\OpenVPN\\bin\\openvpn.exe",
+            r"C:\\Program Files (x86)\\OpenVPN\\bin\\openvpn.exe",
+            r"C:\\OpenVPN\\bin\\openvpn.exe",
+        ])
+        # Discover Community edition installs registered by the Windows installer.
+        try:
+            import winreg
+            uninstall_roots = (
+                (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall"),
+                (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall"),
+                (winreg.HKEY_CURRENT_USER, r"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall"),
+            )
+            for root, key_path in uninstall_roots:
+                try:
+                    with winreg.OpenKey(root, key_path) as root_key:
+                        for n in range(winreg.QueryInfoKey(root_key)[0]):
+                            try:
+                                with winreg.OpenKey(root_key, winreg.EnumKey(root_key, n)) as key:
+                                    name, _ = winreg.QueryValueEx(key, "DisplayName")
+                                    if "openvpn" not in str(name).casefold() or "connect" in str(name).casefold():
+                                        continue
+                                    try:
+                                        install, _ = winreg.QueryValueEx(key, "InstallLocation")
+                                        candidates.extend([
+                                            os.path.join(install, "bin", "openvpn.exe"),
+                                            os.path.join(install, "openvpn.exe"),
+                                        ])
+                                    except OSError:
+                                        pass
+                            except OSError:
+                                continue
+                except OSError:
+                    continue
+        except ImportError:
+            pass
+
+    exe = next((os.path.abspath(p) for p in candidates if p and os.path.isfile(p)), None)
     if not exe:
         return None
-    cmd = [exe]
     if os.name != "nt" and hasattr(os, "geteuid") and os.geteuid() != 0 and shutil.which("sudo"):
-        cmd = [shutil.which("sudo"), "-n", exe]
-    return cmd
-
+        return [shutil.which("sudo"), "-n", exe]
+    return [exe]
 
 def write_cfg_files(s: Server):
     tmp = tempfile.mkdtemp(prefix="vgtui_")
