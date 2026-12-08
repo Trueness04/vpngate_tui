@@ -57,13 +57,8 @@ DB_FILE = APP_DIR / "history.sqlite"
 
 # Places that publish the daily mirror addresses (several, because some are filtered in Iran)
 MIRROR_SOURCES = [
-    "https://raw.githubusercontent.com/kusrabyzarc/vpngate-daily-mirrors/main/mirrors.json",
-    "https://cdn.jsdelivr.net/gh/kusrabyzarc/vpngate-daily-mirrors@main/mirrors.json",
-    "https://raw.githubusercontent.com/kusrabyzarc/vpngate-daily-mirrors/main/mirrors.csv",
-    "https://cdn.jsdelivr.net/gh/kusrabyzarc/vpngate-daily-mirrors@main/mirrors.csv",
-    "https://raw.githubusercontent.com/kusrabyzarc/vpngate-daily-mirrors/main/README.md",
-    "https://cdn.jsdelivr.net/gh/kusrabyzarc/vpngate-daily-mirrors@main/README.md",
-    "https://github.com/kusrabyzarc/vpngate-daily-mirrors",
+    # Official, dynamically updated VPN Gate daily mirror directory.
+    "https://www.vpngate.net/en/sites.aspx",
 ]
 OFFICIAL = ["https://www.vpngate.net/", "http://www.vpngate.net/"]  # blocked in Iran, last resort
 IP_URL_RE = re.compile(r"https?://(?:\d{1,3}\.){3}\d{1,3}:\d{2,5}/?")
@@ -200,7 +195,7 @@ def parse_ovpn(cfg: str):
 
 def parse_api(text: str) -> list[dict]:
     """Parse VPN Gate API output and ordinary mirror CSVs defensively."""
-    text = (text or "").lstrip("\\ufeff").replace("\\r\\n", "\\n").replace("\\r", "\\n")
+    text = (text or "").lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
     lines = [line for line in text.split("\\n") if line.strip() and not line.lstrip().startswith("*")]
     if not lines:
         return []
@@ -586,24 +581,35 @@ def _norm(u: str) -> str:
 
 
 def parse_mirror_text(text: str) -> list[str]:
-    """Accepts README/HTML (full URLs), mirrors.json ([{IP,PORT}]) or mirrors.csv (IP,PORT,LOCATION)."""
-    out = [_norm(m) for m in IP_URL_RE.findall(text)]
+    """Extract mirror origins from VPN Gate HTML, JSON, or CSV."""
+    from urllib.parse import urlsplit
+    out = []
+    # Mirror links may include /en/; query the API at the origin.
+    pattern = r"https?://[A-Za-z0-9.-]+:\\d{2,5}(?:/[^\\s\"'<>]*)?"
+    for match in re.findall(pattern, text, re.I):
+        try:
+            parsed = urlsplit(match.rstrip(".,);"))
+            if parsed.hostname and parsed.port:
+                out.append(f"{parsed.scheme}://{parsed.netloc}/")
+        except ValueError:
+            continue
+    out += [_norm(m) for m in IP_URL_RE.findall(text)]
     try:
         data = json.loads(text)
         if isinstance(data, dict):
             data = data.get("mirrors") or data.get("data") or [data]
-        for d in data if isinstance(data, list) else []:
-            if isinstance(d, dict):
-                ip = str(d.get("IP") or d.get("ip") or "").strip()
-                port = str(d.get("PORT") or d.get("port") or "").strip()
+        for item in data if isinstance(data, list) else []:
+            if isinstance(item, dict):
+                ip = str(item.get("IP") or item.get("ip") or "").strip()
+                port = str(item.get("PORT") or item.get("port") or "").strip()
                 if ip and port.isdigit():
                     out.append(f"http://{ip}:{port}/")
-            elif isinstance(d, str):
-                out += [_norm(m) for m in IP_URL_RE.findall(d)]
+            elif isinstance(item, str):
+                out += [_norm(m) for m in IP_URL_RE.findall(item)]
     except Exception:
         pass
-    for m in re.finditer(r"^\s*((?:\d{1,3}\.){3}\d{1,3})\s*[,:;\t ]\s*(\d{2,5})\b", text, re.M):
-        out.append(f"http://{m.group(1)}:{m.group(2)}/")
+    for match in re.finditer(r"^\\s*((?:\\d{1,3}\\.){3}\\d{1,3})\\s*[,:;\\t ]\\s*(\\d{2,5})\\b", text, re.M):
+        out.append(f"http://{match.group(1)}:{match.group(2)}/")
     return list(dict.fromkeys(out))
 
 
