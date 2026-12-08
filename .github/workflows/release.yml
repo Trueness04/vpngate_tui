@@ -100,7 +100,8 @@ jobs:
             exit 1
           fi
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            echo "::error::Release $RELEASE_TAG already exists"
-            exit 1
+            echo "Release $RELEASE_TAG already exists; replacing its build assets."
+            gh release upload "$RELEASE_TAG" release/* --clobber
+          else
+            gh release create "$RELEASE_TAG" release/* --target "$GITHUB_SHA" --title "VPN Gate TUI $RELEASE_TAG" --notes-file RELEASE_NOTES.md
           fi
-          gh release create "$RELEASE_TAG" release/* --target "$GITHUB_SHA" --title "VPN Gate TUI $RELEASE_TAG" --notes-file RELEASE_NOTES.md
