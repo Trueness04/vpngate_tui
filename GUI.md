@@ -1,30 +1,36 @@
 # VPN Gate Desktop (Wails)
 
-The desktop frontend is being introduced alongside the existing terminal interface. The scanner, protocol probes, persistence and profile export remain in the Go engine.
+The desktop application is a separate Wails GUI target. The original Bubble Tea terminal application remains a separate TUI target.
 
-## Build
+## Windows GUI build
 
-The GUI target uses Wails v2 and embeds the checked-in frontend assets:
+Install the WebView2 Runtime, then run:
 
-```sh
+```powershell
 go mod tidy
-go run github.com/wailsapp/wails/v2/cmd/wails@v2.10.2 build -tags gui
+go run github.com/wailsapp/wails/v2/cmd/wails@v2.10.2 build -tags gui -clean -o vpngate-desktop.exe
 ```
 
-On Windows, install the WebView2 Runtime. On Linux, install the GTK3 and WebKit2GTK development packages required by Wails. On macOS, use the standard Xcode command-line tools.
+The GUI executable is written to `build/bin/vpngate-desktop.exe`. The GUI embeds `frontend/dist/index.html`; it opens a desktop window and must not display a terminal interface.
 
-The original TUI remains the default build:
+## Download the correct artifact
 
-```sh
-go build -o dist/vpngate-tui .
-```
+From GitHub Actions, download **vpngate-desktop-GUI-windows-amd64** for the Windows desktop interface.
+
+Do not download **vpngate-tui-windows-amd64**: that is the terminal-only build.
+
+The desktop CI verifies the Windows PE signature and checks for embedded GUI asset markers before uploading the GUI artifact.
+
+## Other platforms
+
+The TUI cross-build matrix currently produces terminal binaries only. Linux and macOS desktop packaging still need their own native Wails build jobs and platform dependency setup.
 
 ## Current GUI scope
 
-- Mirror and snapshot discovery through the existing Go scanner.
-- Server table, country/search filters and sorting.
-- Concurrent endpoint diagnostics.
+- VPN Gate mirror and snapshot discovery.
+- Server explorer with search, country/protocol filters and sorting.
+- Concurrent endpoint diagnostics and progress.
 - Favorites and OpenVPN profile export.
-- Explicit distinction between a protocol handshake and an authenticated VPN tunnel.
+- Clear distinction between protocol handshake and an authenticated VPN tunnel.
 
 This is an initial GUI migration slice; it does not yet replace every TUI action.
