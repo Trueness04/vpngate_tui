@@ -113,7 +113,7 @@ func isWindows()bool{return os.PathSeparator=='\\'}
 func testServer(ctx context.Context,s *Server,timeout time.Duration){
 	s.PingSamples=nil;var mu sync.Mutex;var wg sync.WaitGroup
 	for i:=0;i<3;i++{wg.Add(1);go func(){defer wg.Done();if ms,ok:=ping(ctx,s.IP,timeout);ok{mu.Lock();s.PingSamples=append(s.PingSamples,ms);mu.Unlock()}}()}
-	wg.Add(1);go func(){defer wg.Done();ok,_:=ovpnProbe(ctx,s.IP,s.Port,s.Proto,timeout);s.OVPNTCP=boolp(ok)}()
+	wg.Add(1);go func(){defer wg.Done();ok,_:=ovpnProbe(ctx,s.IP,s.Port,"tcp",timeout);s.OVPNTCP=boolp(ok)}()
 	wg.Add(1);go func(){defer wg.Done();ports:=[]int{s.Port,1194};for _,p:=range ports{ok,ms:=ovpnProbe(ctx,s.IP,p,"udp",timeout);if ok{s.OVPNUDP=boolp(true);s.OVPNUDPPort=p;_ = ms;return}};s.OVPNUDP=boolp(false)}()
 	wg.Add(1);go func(){defer wg.Done();conn,e:=tls.DialWithDialer(&net.Dialer{Timeout:timeout}, "tcp",net.JoinHostPort(s.IP,"443"),&tls.Config{InsecureSkipVerify:true,MinVersion:tls.VersionTLS10});if e!=nil{s.TLS=boolp(false);s.SSTP=boolp(false);return};defer conn.Close();s.TLS=boolp(true);conn.SetDeadline(time.Now().Add(timeout));fmt.Fprintf(conn,"SSTP_DUPLEX_POST %s HTTP/1.1\r\nHost: %s\r\nContent-Length: 18446744073709551615\r\nSSTPCORRELATIONID: {00000000-0000-0000-0000-000000000000}\r\n\r\n",sstpPath,s.Host);buf:=make([]byte,256);n,_:=conn.Read(buf);s.SSTP=boolp(bytes.HasPrefix(buf[:n],[]byte("HTTP/1.1 200")))}()
 	wg.Add(1);go func(){defer wg.Done();packet:=ikeInit();b,_,e:=udpExchange(ctx,s.IP,500,packet,timeout);s.L2TP=boolp(e==nil&&len(b)>=8&&bytes.Equal(b[:8],packet[:8]))}()
