@@ -1,2 +1,0 @@
-textual>=0.86
-httpx[socks]>=0.27

@@ -1,0 +1,93 @@
+name: Go and Desktop CI
+on:
+  push:
+    branches: [rewrite/go, gui/wails]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+concurrency:
+  group: go-rewrite-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.x'
+          cache: true
+      - run: go mod tidy
+      - run: gofmt -w .
+      - run: go test -race ./...
+      - run: go vet ./...
+  build:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            goos: linux
+            goarch: amd64
+          - os: ubuntu-24.04-arm
+            goos: linux
+            goarch: arm64
+          - os: windows-latest
+            goos: windows
+            goarch: amd64
+          - os: macos-15-intel
+            goos: darwin
+            goarch: amd64
+          - os: macos-15
+            goos: darwin
+            goarch: arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.x'
+          cache: true
+      - run: go mod tidy
+      - run: go build -trimpath -ldflags="-s -w" -o dist/vpngate-tui${{ matrix.goos == 'windows' && '.exe' || '' }} .
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vpngate-tui-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/*
+  desktop-windows:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.x'
+          cache: true
+      - run: go mod tidy
+      - name: Build Wails GUI executable
+        run: go run github.com/wailsapp/wails/v2/cmd/wails@v2.10.2 build -tags gui -clean -o vpngate-desktop.exe
+      - name: Verify this is the embedded desktop GUI, not the TUI
+        shell: pwsh
+        run: |
+          $exe = "build/bin/vpngate-desktop.exe"
+          if (!(Test-Path $exe)) { throw "GUI executable missing: $exe" }
+          $bytes = [IO.File]::ReadAllBytes($exe)
+          if ($bytes.Length -lt 2 -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) {
+            throw "Output is not a Windows PE executable"
+          }
+          $binaryText = [Text.Encoding]::UTF8.GetString($bytes)
+          foreach ($marker in @("VPN Gate Desktop", "Server Explorer", "Refresh servers")) {
+            if (!$binaryText.Contains($marker)) { throw "Embedded GUI asset marker missing: $marker" }
+          }
+          Get-FileHash $exe -Algorithm SHA256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vpngate-desktop-GUI-windows-amd64
+          path: build/bin/vpngate-desktop.exe
+          if-no-files-found: error
