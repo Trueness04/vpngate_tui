@@ -231,49 +231,39 @@ def parse_api(text: str) -> list[dict]:
 # ───────────────────────────── scoring ─────────────────────────────
 
 def compat_score(s: Server) -> float:
-    """How likely this protocol/port combo survives Iranian DPI."""
-    if s.proto == "tcp":
-        base = 100 if s.port == 443 else 70
-    else:
-        base = 55 if s.port == 443 else 25 if s.port == 1194 else 40
-    if not s.tested:
-        return base
-    best = base if s.ovpn_ok else 0
-    if s.sstp_ok:
-        best = max(best, 95)
-    if s.l2tp_ok:
-        best = max(best, 30)
-    return best
+    """Observed protocol response only; not a prediction of Iranian DPI behavior."""
+    if not s.tested: return 0.0
+    if s.deep_ok is True or s.ovpn_ok: return 100.0
+    if s.sstp_ok: return 80.0
+    # TLS-only and IKE_SA_INIT responses do not prove a VPN session.
+    return 0.0
 
 
 def compute_score(s: Server) -> float:
-    if s.tested:
-        lat = s.lat
-        lat_s = 0 if lat is None else max(0.0, 100 - max(0.0, lat - 80) * 0.25)
-        jit_s = max(0.0, 100 - s.jitter * 2)
-        loss_s = max(0.0, 100 - s.loss * 2.5)
-    else:
-        lat_s = jit_s = loss_s = 50
-    spd_s = min(100.0, s.speed / 1e6 * 1.5)
-    load_s = max(0.0, 100 - s.sessions / 3)
-    final = 0.26 * lat_s + 0.10 * jit_s + 0.14 * loss_s + 0.10 * spd_s + 0.30 * compat_score(s) + 0.10 * load_s
-    if s.tested and not (s.ovpn_ok or s.sstp_ok or s.l2tp_ok):
-        final *= 0.1
+    """Evidence-based ranking; untested servers never receive a positive score."""
+    if not s.tested:
+        s.final = 0.0
+        return s.final
+    protocol_s = 100.0 if (s.deep_ok is True or s.ovpn_ok) else 80.0 if s.sstp_ok else 0.0
+    lat = s.lat
+    latency_s = max(0.0, 100.0 - max(0.0, (lat - 100.0) * 0.20)) if lat is not None else 0.0
+    jitter_s = max(0.0, 100.0 - s.jitter * 2.0) if s.ok_samples else 0.0
+    loss_s = max(0.0, 100.0 * (1.0 - s.loss / 100.0)) if s.samples else 0.0
+    reported_speed_s = min(100.0, max(0.0, s.speed / 1e6 * 1.5))
+    load_s = max(0.0, 100.0 - s.sessions / 3.0)
+    final = (0.40 * protocol_s + 0.20 * latency_s + 0.15 * jitter_s +
+             0.15 * loss_s + 0.05 * reported_speed_s + 0.05 * load_s)
     if len(s.round_avgs) > 1:
         vals = [v for v in s.round_avgs if v is not None]
-        fails = len(s.round_avgs) - len(vals)
-        if len(vals) > 1:
-            final -= min(20, statistics.pstdev(vals) * 0.25)
-        final -= 12 * fails
+        failed_rounds = len(s.round_avgs) - len(vals)
+        if len(vals) > 1: final -= min(15.0, statistics.pstdev(vals) * 0.25)
+        final -= min(20.0, 10.0 * failed_rounds)
+    # A real tunnel is strongest evidence. Local CLI/driver failures do not halve score.
     if s.deep_ok is True:
-        final += 8
-        if s.deep_mbps:
-            final += min(5, s.deep_mbps * 0.25)
-    elif s.deep_ok is False:
-        final *= 0.5
+        final = max(final, 90.0)
+        if s.deep_mbps is not None: final = min(100.0, final + min(5.0, s.deep_mbps * 0.25))
     s.final = max(0.0, min(100.0, final))
     return s.final
-
 
 # ───────────────────────────── network probes ─────────────────────────────
 
@@ -368,7 +358,7 @@ async def ovpn_sample(s: Server, timeout: float):
     except Exception:
         pass
     await _aclose(w)
-    return ms, ok
+    return (ms if ok else None), ok
 
 
 async def tls_probe(ip, port, sni, timeout, sstp=False):
@@ -1408,7 +1398,7 @@ class VPNGateApp(App):
                 t.append("Rounds    " + " ".join("✘" if v is None else f"{v:.0f}" for v in s.round_avgs) + " ms\n")
         else:
             t.append("Not tested yet - press t\n", style="dim")
-        t.append(f"Iran-compat {compat_score(s):.0f}/100\n")
+        t.append(f"Protocol evidence {compat_score(s):.0f}/100 (not DPI prediction)\n")
         if s.deep_ok is not None or s.deep_msg:
             t.append(f"\nDeep: {s.deep_msg}")
             if s.deep_s:
@@ -1494,7 +1484,7 @@ class VPNGateApp(App):
         finally:
             self.history.add(targets)
             self.progress(0, 0)
-        alive = sum(1 for s in targets if s.ovpn_ok or s.sstp_ok or s.l2tp_ok)
+        alive = sum(1 for s in targets if s.ovpn_ok or s.sstp_ok)
         self.set_status(f"Done - {alive}/{total} servers answered a real handshake")
         self.dirty = True
         self.notify(f"{alive}/{total} servers reachable", timeout=4)
@@ -1503,7 +1493,7 @@ class VPNGateApp(App):
         self.run_worker(self._run_stability(), group="test", exclusive=True)
 
     async def _run_stability(self):
-        top = sorted([s for s in self.servers.values() if s.tested and (s.ovpn_ok or s.sstp_ok or s.l2tp_ok) and s.ip not in self.black],
+        top = sorted([s for s in self.servers.values() if s.tested and (s.ovpn_ok or s.sstp_ok) and s.ip not in self.black],
                      key=lambda s: -s.final)[: self.cfg.stability_top]
         if not top:
             return self.notify("Run the quick test (t) first", severity="warning")
