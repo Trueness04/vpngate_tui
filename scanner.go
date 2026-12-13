@@ -84,8 +84,8 @@ func discover(ctx context.Context,o options,status func(string))([]string,error)
 	c,e:=httpClient(o.proxy,15*time.Second);if e!=nil{return nil,e}
 	sources:=[]string{"https://www.vpngate.net/en/sites.aspx","https://www.vpngate.net/","https://raw.githubusercontent.com/kusrabyzarc/vpngate-daily-mirrors/main/mirrors.csv","https://raw.githubusercontent.com/kusrabyzarc/vpngate-daily-mirrors/main/mirrors.json"}
 	var mu sync.Mutex;set:=map[string]bool{};var wg sync.WaitGroup
-	for _,u:=range sources{wg.Add(1);go func(u string){defer wg.Done();b,e:=fetch(ctx,c,u);if e!=nil{status("Mirror directory failed: "+u+" — "+e.Error());return};for _,m:=range parseMirrors(b){mu.Lock();set[m]=true;mu.Unlock()}}(u)}
 	for _,u:=range joinMirrors(o.mirrors){set[u]=true}
+	for _,u:=range sources{wg.Add(1);go func(u string){defer wg.Done();b,e:=fetch(ctx,c,u);if e!=nil{status("Mirror directory failed: "+u+" — "+e.Error());return};for _,m:=range parseMirrors(b){mu.Lock();set[m]=true;mu.Unlock()}}(u)}
 	wg.Wait();out:=make([]string,0,len(set));for m:=range set{out=append(out,m)};sort.Strings(out)
 	if len(out)==0{return nil,fmt.Errorf("no mirror addresses discovered; use --proxy, --mirror or --import")}
 	return out,nil
