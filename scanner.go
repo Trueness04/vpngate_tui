@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/csv"
@@ -35,7 +37,7 @@ var ipPortRE = regexp.MustCompile(`https?://(?:[0-9]{1,3}\.){3}[0-9]{1,3}:[0-9]{
 
 type Server struct {
 	IP, Host, Country, CC, Config, Proto string
-	Port, ReportedPing, Speed, Sessions int
+	Port, ReportedPing, ReportedScore, Speed, Sessions int
 	PingSamples []float64
 	OVPNTCP, OVPNUDP, SSTP, TLS, L2TP *bool
 	OVPNUDPPort int
@@ -60,7 +62,7 @@ func parseVPNCSV(data []byte) ([]Server,error) {
 		ip:=m["IP"];if net.ParseIP(ip)==nil{continue}
 		cfg:="";if b,e:=base64.StdEncoding.DecodeString(m["OpenVPN_ConfigData_Base64"]);e==nil{cfg=string(b)}
 		if cfg==""{continue}
-		p,port:=parseOVPN(cfg);out=append(out,Server{IP:ip,Host:m["HostName"],Country:value(m["CountryLong"],"?"),CC:m["CountryShort"],Config:cfg,Proto:p,Port:port,ReportedPing:atoi(m["Ping"]),Speed:atoi(m["Speed"]),Sessions:atoi(m["NumVpnSessions"])})
+		p,port:=parseOVPN(cfg);out=append(out,Server{IP:ip,Host:m["HostName"],Country:value(m["CountryLong"],"?"),CC:m["CountryShort"],Config:cfg,Proto:p,Port:port,ReportedPing:atoi(m["Ping"]),ReportedScore:atoi(m["Score"]),Speed:atoi(m["Speed"]),Sessions:atoi(m["NumVpnSessions"])})
 	}
 	return out,nil
 }
@@ -91,15 +93,66 @@ func discover(ctx context.Context,o options,status func(string))([]string,error)
 	if len(out)==0{return nil,fmt.Errorf("no mirror addresses discovered; use --proxy, --mirror or --import")}
 	return out,nil
 }
+type snapshotIndex struct {
+	SchemaVersion int `json:"schema_version"`
+	DataCommit string `json:"data_commit"`
+	FetchedAt string `json:"fetched_at"`
+	Files map[string]struct { SHA256 string `json:"sha256"`; Bytes int64 `json:"bytes"` } `json:"files"`
+}
+type snapshotServer struct {
+	IP string `json:"ip"`; Hostname string `json:"hostname"`; CountryName string `json:"country_name"`; CountryCode string `json:"country_code"`
+	Config string `json:"openvpn_config_base64"`; Score int `json:"score"`; Ping float64 `json:"ping_ms"`; Speed int `json:"speed_bps"`; Sessions int `json:"num_vpn_sessions"`
+}
+func parseSnapshotJSON(data []byte)([]Server,error){
+	var doc struct{Servers []snapshotServer `json:"servers"`}
+	if e:=json.Unmarshal(data,&doc);e!=nil{return nil,e}
+	out:=make([]Server,0,len(doc.Servers))
+	for _,v:=range doc.Servers{if net.ParseIP(v.IP)==nil||v.Config==""{continue};cfg,e:=base64.StdEncoding.DecodeString(v.Config);if e!=nil{continue};proto,port:=parseOVPN(string(cfg));out=append(out,Server{IP:v.IP,Host:v.Hostname,Country:value(v.CountryName,"?"),CC:v.CountryCode,Config:string(cfg),Proto:proto,Port:port,ReportedScore:v.Score,ReportedPing:int(v.Ping),Speed:v.Speed,Sessions:v.Sessions})}
+	return out,nil
+}
+func fetchSnapshotServers(ctx context.Context,c *http.Client)([]Server,int,int,error){
+	indexURLs:=[]string{"https://raw.githubusercontent.com/GeorgeXie2333/vpngate-list-mirror/main/latest.json","https://cdn.jsdelivr.net/gh/GeorgeXie2333/vpngate-list-mirror@main/latest.json"}
+	type indexed struct{doc snapshotIndex;stamp time.Time}
+	idxs:=make(chan indexed,len(indexURLs));var iwg sync.WaitGroup
+	for _,u:=range indexURLs{iwg.Add(1);go func(u string){defer iwg.Done();b,e:=fetch(ctx,c,u);if e!=nil{return};var d snapshotIndex;if json.Unmarshal(b,&d)!=nil||d.SchemaVersion!=1||!regexp.MustCompile(`^[0-9a-f]{40}$`).MatchString(d.DataCommit){return};stamp,e:=time.Parse(time.RFC3339,d.FetchedAt);if e!=nil{return};age:=time.Since(stamp);if age < -5*time.Minute||age>24*time.Hour{return};file,ok:=d.Files["data/servers.json"];if !ok||!regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(file.SHA256)||file.Bytes<=0{return};idxs<-indexed{d,stamp}}(u)}
+	iwg.Wait();close(idxs)
+	var best *indexed;for v:=range idxs{if best==nil||v.stamp.After(best.stamp){x:=v;best=&x}}
+	if best==nil{return nil,0,len(indexURLs),fmt.Errorf("no fresh, valid snapshot index (older than 24 hours is rejected)")}
+	commit:=best.doc.DataCommit;desc:=best.doc.Files["data/servers.json"]
+	urls:=[]string{
+		"https://cdn.jsdelivr.net/gh/GeorgeXie2333/vpngate-list-mirror@"+commit+"/data/servers.json",
+		"https://fastly.jsdelivr.net/gh/GeorgeXie2333/vpngate-list-mirror@"+commit+"/data/servers.json",
+		"https://gcore.jsdelivr.net/gh/GeorgeXie2333/vpngate-list-mirror@"+commit+"/data/servers.json",
+		"https://testingcf.jsdelivr.net/gh/GeorgeXie2333/vpngate-list-mirror@"+commit+"/data/servers.json",
+		"https://quantil.jsdelivr.net/gh/GeorgeXie2333/vpngate-list-mirror@"+commit+"/data/servers.json",
+		"https://raw.githubusercontent.com/GeorgeXie2333/vpngate-list-mirror/"+commit+"/data/servers.json",
+		"https://raw.githubusercontent.com/AbolDev/vpngate-mirror/main/vpngate.csv",
+		"https://cdn.jsdelivr.net/gh/AbolDev/vpngate-mirror@main/vpngate.csv",
+	}
+	var mu sync.Mutex;merged:=map[string]Server{};okCount:=0;sem:=make(chan struct{},8);var wg sync.WaitGroup
+	for _,u:=range urls{wg.Add(1);go func(u string){defer wg.Done();select{case sem<-struct{}{}:case <-ctx.Done():return};defer func(){<-sem}();b,e:=fetch(ctx,c,u);if e!=nil{return};var rows []Server
+		if strings.Contains(u,"GeorgeXie2333"){sum:=sha256.Sum256(b);if int64(len(b))!=desc.Bytes||hex.EncodeToString(sum[:])!=desc.SHA256{return};rows,e=parseSnapshotJSON(b)}else{rows,e=parseVPNCSV(b)}
+		if e!=nil||len(rows)==0{return};mu.Lock();okCount++;for _,v:=range rows{old,exists:=merged[v.IP];if !exists||v.ReportedScore>old.ReportedScore{merged[v.IP]=v}};mu.Unlock()
+	}(u)}
+	wg.Wait();out:=make([]Server,0,len(merged));for _,v:=range merged{out=append(out,v)};return out,okCount,len(urls),nil
+}
 func fetchServers(ctx context.Context,o options,status func(string))([]Server,int,int,error){
 	if o.importFile!=""{b,e:=os.ReadFile(o.importFile);if e!=nil{return nil,0,0,e};s,e:=parseVPNCSV(b);return s,1,1,e}
-	mirrors,e:=discover(ctx,o,status);if e!=nil{return nil,0,0,e}
-	c,e:=httpClient(o.proxy,12*time.Second);if e!=nil{return nil,len(mirrors),0,e}
-	var mu sync.Mutex;all:=map[string]Server{};ok:=0;sem:=make(chan struct{},12);var wg sync.WaitGroup
-	for _,base:=range mirrors{wg.Add(1);go func(base string){defer wg.Done();sem<-struct{}{};defer func(){<-sem}();u:=strings.TrimRight(base,"/")+"/api/iphone/";b,e:=fetch(ctx,c,u);if e!=nil{status("Mirror unavailable: "+base+" ("+e.Error()+")");return};servers,e:=parseVPNCSV(b);if e!=nil||len(servers)==0{status("Mirror returned no valid VPN Gate CSV: "+base);return};mu.Lock();ok++;for _,s:=range servers{if old,yes:=all[s.IP];!yes||s.Speed>old.Speed{all[s.IP]=s}};mu.Unlock()}(base)}
-	wg.Wait();out:=make([]Server,0,len(all));for _,s:=range all{out=append(out,s)};sort.Slice(out,func(i,j int)bool{return out[i].Speed>out[j].Speed})
-	if len(out)==0{return nil,len(mirrors),ok,fmt.Errorf("no valid servers fetched from %d mirrors (%d answered)",len(mirrors),ok)}
-	return out,len(mirrors),ok,nil
+	c,e:=httpClient(o.proxy,18*time.Second);if e!=nil{return nil,0,0,e}
+	mirrors,mirrorDiscoveryErr:=discover(ctx,o,status)
+	merged:=map[string]Server{};mirrorOK:=0
+	if len(mirrors)>0{
+		var mu sync.Mutex;sem:=make(chan struct{},12);var wg sync.WaitGroup
+		for _,base:=range mirrors{wg.Add(1);go func(base string){defer wg.Done();select{case sem<-struct{}{}:case <-ctx.Done():return};defer func(){<-sem}();u:=strings.TrimRight(base,"/")+"/api/iphone/";b,e:=fetch(ctx,c,u);if e!=nil{return};rows,e:=parseVPNCSV(b);if e!=nil||len(rows)==0{return};mu.Lock();mirrorOK++;for _,v:=range rows{old,yes:=merged[v.IP];if !yes||v.ReportedScore>old.ReportedScore{merged[v.IP]=v}};mu.Unlock()}(base)}
+		wg.Wait()
+	}
+	snapshots,snapshotOK,snapshotTotal,snapshotErr:=fetchSnapshotServers(ctx,c)
+	for _,v:=range snapshots{old,yes:=merged[v.IP];if !yes||v.ReportedScore>old.ReportedScore{merged[v.IP]=v}}
+	out:=make([]Server,0,len(merged));for _,v:=range merged{out=append(out,v)};sort.Slice(out,func(i,j int)bool{return out[i].ReportedScore>out[j].ReportedScore})
+	total:=len(mirrors)+snapshotTotal;answered:=mirrorOK+snapshotOK
+	if len(out)==0{return nil,total,answered,fmt.Errorf("no valid VPN Gate servers: daily mirrors %d/%d answered; fresh snapshot mirrors %d/%d answered; discovery: %v; snapshot: %v",mirrorOK,len(mirrors),snapshotOK,snapshotTotal,mirrorDiscoveryErr,snapshotErr)}
+	status(fmt.Sprintf("VPN Gate sources: daily mirrors %d/%d · pinned snapshots %d/%d · %d unique IPs",mirrorOK,len(mirrors),snapshotOK,snapshotTotal,len(out)))
+	return out,total,answered,nil
 }
 func tcpProbe(ctx context.Context,ip string,port int,timeout time.Duration)bool{d:=net.Dialer{Timeout:timeout};c,e:=d.DialContext(ctx,"tcp",net.JoinHostPort(ip,strconv.Itoa(port)));if e!=nil{return false};c.Close();return true}
 func udpExchange(ctx context.Context,ip string,port int,payload []byte,timeout time.Duration)([]byte,float64,error){c,e:=net.DialTimeout("udp",net.JoinHostPort(ip,strconv.Itoa(port)),timeout);if e!=nil{return nil,0,e};defer c.Close();c.SetDeadline(time.Now().Add(timeout));t:=time.Now();if _,e=c.Write(payload);e!=nil{return nil,0,e};b:=make([]byte,2048);n,e:=c.Read(b);return b[:n],float64(time.Since(t).Microseconds())/1000,e}
