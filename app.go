@@ -38,8 +38,8 @@ func(m model)Update(msg tea.Msg)(tea.Model,tea.Cmd){
 	case deepMsg:m.servers[x.index]=x.server;m.busy=false;m.status=fmt.Sprintf("Deep test %s: %s",x.server.IP,x.server.DeepMessage);_ = appendHistory(x.server,"deep");_ = persistStates(m.servers)
 	case tea.KeyMsg:
 		k:=x.String()
-		if m.mode=="search"{if k=="enter"{m.mode="";m.status="Search applied"}else if k=="esc"{m.query="";m.mode=""}else if k=="backspace"{if len(m.query)>0{m.query=m.query[:len(m.query)-1]}}else if len(k)==1{m.query+=k};return m,nil}
-		if m.mode=="country"{if k=="enter"{m.mode="";m.status="Country filter applied"}else if k=="esc"{m.country="";m.mode=""}else if k=="backspace"{if len(m.country)>0{m.country=m.country[:len(m.country)-1]}}else if len(k)==1{m.country+=k};return m,nil}
+		if m.mode=="search"{if k=="enter"{m.mode="";m.status="Search applied"}else if k=="esc"{m.query="";m.mode=""}else if k=="backspace"{if len(m.query)>0{m.query=m.query[:len(m.query)-1]}}else if len(k)==1{m.query+=k};if len(m.visible())==0{m.selected=0}else if m.selected>=len(m.visible()){m.selected=len(m.visible())-1};return m,nil}
+		if m.mode=="country"{if k=="enter"{m.mode="";m.status="Country filter applied"}else if k=="esc"{m.country="";m.mode=""}else if k=="backspace"{if len(m.country)>0{m.country=m.country[:len(m.country)-1]}}else if len(k)==1{m.country+=k};if len(m.visible())==0{m.selected=0}else if m.selected>=len(m.visible()){m.selected=len(m.visible())-1};return m,nil}
 		switch k{
 		case "q","ctrl+c":return m,tea.Quit
 		case "r":if !m.busy{m.busy=true;m.status="Discovering current mirrors and fetching server CSV…";return m,refreshCmd(m.opts)}
@@ -55,7 +55,7 @@ func(m model)Update(msg tea.Msg)(tea.Model,tea.Cmd){
 		case "esc":m.query="";m.country=""
 		case "t":if !m.busy&&len(m.visible())>0{idx:=m.visible()[m.selected];m.busy=true;m.status="Running independent TCP/UDP/TLS/IKE/ICMP probes…";return m,testCmd(m.servers[idx],idx,m.opts.timeout)}
 		case "T":if !m.busy&&len(m.visible())>0{ids:=m.visible();m.busy=true;m.status=fmt.Sprintf("Testing %d servers (24 concurrent workers)…",len(ids));return m,testAllCmd(m.servers,ids,m.opts.timeout)}
-		case "d":if !m.busy&&len(m.visible())>0{idx:=m.visible()[m.selected];m.busy=true;m.status="Starting real OpenVPN CLI deep test…";return m,deepCmd(m.servers[idx],idx,m.opts.timeout)}
+		case "d":if !m.busy&&len(m.visible())>0{idx:=m.visible()[m.selected];m.busy=true;m.status="Running native OpenVPN TCP/UDP handshake deep test…";return m,deepCmd(m.servers[idx],idx,m.opts.timeout)}
 		case "u":if !m.busy&&len(m.visible())>0{idx:=m.visible()[m.selected];m.busy=true;m.status="Running 3-round stability test…";return m,stabilityCmd(m.servers[idx],idx,m.opts.timeout)}
 		case "c":if len(m.visible())>0{idx:=m.visible()[m.selected];if e:=startOpenVPN(m.servers[idx],m.opts.out);e!=nil{m.status="Connect failed: "+e.Error()}else{m.status="OpenVPN started for "+m.servers[idx].IP}}
 		case "e":if p,e:=exportServers(m.servers,m.opts.out);e!=nil{m.status="Export failed: "+e.Error()}else{m.status="Exported "+p}
