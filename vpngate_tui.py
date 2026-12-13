@@ -237,7 +237,7 @@ def parse_api(text: str) -> list[dict]:
 def compat_score(s: Server) -> float:
     """Observed protocol response only; not a prediction of Iranian DPI behavior."""
     if not s.tested: return 0.0
-    if s.deep_ok is True or s.ovpn_ok or s.ovpn_udp_ok: return 100.0
+    if s.deep_ok is True or s.ovpn_tcp_ok or s.ovpn_udp_ok: return 100.0
     if s.sstp_ok: return 80.0
     # TLS-only and IKE_SA_INIT responses do not prove a VPN session.
     return 0.0
@@ -1363,7 +1363,7 @@ class VPNGateApp(App):
                 continue
             if f == "L2TP ✔" and not s.l2tp_ok:
                 continue
-            if f == "OpenVPN ✔" and not s.ovpn_ok:
+            if f == "OpenVPN ✔" and not (s.ovpn_tcp_ok or s.ovpn_udp_ok):
                 continue
             if f == "★ Favorites" and s.ip not in self.fav:
                 continue
@@ -1521,7 +1521,7 @@ class VPNGateApp(App):
         finally:
             self.history.add(targets)
             self.progress(0, 0)
-        alive = sum(1 for s in targets if s.ovpn_ok or s.sstp_ok)
+        alive = sum(1 for s in targets if s.ovpn_tcp_ok or s.ovpn_udp_ok or s.sstp_ok)
         self.set_status(f"Done - {alive}/{total} servers answered a real handshake")
         self.dirty = True
         self.notify(f"{alive}/{total} servers reachable", timeout=4)
@@ -1530,7 +1530,7 @@ class VPNGateApp(App):
         self.run_worker(self._run_stability(), group="test", exclusive=True)
 
     async def _run_stability(self):
-        top = sorted([s for s in self.servers.values() if s.tested and (s.ovpn_ok or s.sstp_ok) and s.ip not in self.black],
+        top = sorted([s for s in self.servers.values() if s.tested and (s.ovpn_tcp_ok or s.ovpn_udp_ok or s.sstp_ok) and s.ip not in self.black],
                      key=lambda s: -s.final)[: self.cfg.stability_top]
         if not top:
             return self.notify("Run the quick test (t) first", severity="warning")
@@ -1568,7 +1568,7 @@ class VPNGateApp(App):
 
     async def _run_deep(self, targets):
         if targets is None:
-            targets = sorted([s for s in self.servers.values() if s.tested and (s.ovpn_ok) and s.ip not in self.black],
+            targets = sorted([s for s in self.servers.values() if s.tested and (s.ovpn_tcp_ok or s.ovpn_udp_ok) and s.ip not in self.black],
                              key=lambda s: -s.final)[: self.cfg.deep_top]
         if not targets:
             return self.notify("Run the quick test (t) first", severity="warning")
@@ -1588,7 +1588,7 @@ class VPNGateApp(App):
     async def _auto_best(self):
         if not any(s.tested for s in self.servers.values()):
             await self._run_quick()
-        cands = sorted([s for s in self.servers.values() if s.tested and s.ovpn_ok and s.ip not in self.black], key=lambda s: -s.final)[:8]
+        cands = sorted([s for s in self.servers.values() if s.tested and (s.ovpn_tcp_ok or s.ovpn_udp_ok) and s.ip not in self.black], key=lambda s: -s.final)[:8]
         if not openvpn_base():
             if not cands:
                 return self.notify("No tested OpenVPN servers available yet", severity="warning")
@@ -1650,7 +1650,7 @@ class VPNGateApp(App):
             self.save(s)
 
     def action_save_top(self):
-        rows = [s for s in self.visible() if s.tested and s.ovpn_ok][:10]
+        rows = [s for s in self.visible() if s.tested and (s.ovpn_tcp_ok or s.ovpn_udp_ok)][:10]
         for s in rows:
             self.save(s)
         self.notify(f"Saved {len(rows)} configs to {self.cfg.out_dir}", timeout=6)
