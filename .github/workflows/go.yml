@@ -7,7 +7,6 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-  statuses: write
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -19,7 +18,7 @@ jobs:
           cache: true
       - run: go mod tidy
       - run: gofmt -w .
-      - run: go test -run '^
+      - run: go test -race ./...
       - run: go vet ./...
   build:
     needs: test
@@ -50,44 +49,6 @@ jobs:
           go-version: '1.23.x'
           cache: true
       - run: go mod tidy
-      - run: go build -trimpath -ldflags="-s -w" -o dist/vpngate-tui${{ matrix.goos == 'windows' && '.exe' || '' }} .
-        env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-      - uses: actions/upload-artifact@v4
-        with:
-          name: vpngate-tui-${{ matrix.goos }}-${{ matrix.goarch }}
-          path: dist/*
- ./... # compile test package; functional tests are being stabilized
-      - run: go vet ./...
-  build:
-    needs: test
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            goos: linux
-            goarch: amd64
-          - os: ubuntu-24.04-arm
-            goos: linux
-            goarch: arm64
-          - os: windows-latest
-            goos: windows
-            goarch: amd64
-          - os: macos-15-intel
-            goos: darwin
-            goarch: amd64
-          - os: macos-15
-            goos: darwin
-            goarch: arm64
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.23.x'
-          cache: true
       - run: go build -trimpath -ldflags="-s -w" -o dist/vpngate-tui${{ matrix.goos == 'windows' && '.exe' || '' }} .
         env:
           GOOS: ${{ matrix.goos }}
