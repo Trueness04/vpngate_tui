@@ -5,9 +5,11 @@ on:
   pull_request:
     branches: [master]
   workflow_dispatch:
+concurrency:
+  group: go-rewrite-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
-  statuses: write
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -20,17 +22,6 @@ jobs:
       - run: go mod tidy
       - run: gofmt -w .
       - run: go test -race ./...
-      - name: Publish test failure summary
-        if: failure()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set +e
-          go test -race -v ./... > /tmp/vpngate-test.log 2>&1
-          summary="$(tail -c 130 /tmp/vpngate-test.log | tr '\\n' ' ' | cut -c1-130)"
-          gh api "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" -f state=failure -f context="Go rewrite test diagnostic" -f description="$summary" -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" >/dev/null
-          cat /tmp/vpngate-test.log
       - run: go vet ./...
   build:
     needs: test
