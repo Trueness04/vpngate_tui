@@ -27,7 +27,7 @@ Windows: `go build -o vpngate-tui.exe .`
 
 - `r`: discover mirrors and fetch VPN Gate CSV from all responding mirrors
 - `t`: test selected server; `T`: test all visible servers
-- `d`: run a real OpenVPN CLI deep test (requires OpenVPN Community CLI and OS permission to create a tunnel)
+- `d`: run native repeated OpenVPN control-channel handshake checks (no OpenVPN CLI required)
 - `n`: filter by country name or ISO code; `/`: search IP/host/country
 - `s`: save selected original `.ovpn`; `f`: favorite
 - `↑/↓`: select; `Esc`: clear filters; `q`: quit
@@ -36,7 +36,7 @@ Windows: `go build -o vpngate-tui.exe .`
 
 A dash means **not measured / unknown**, never a failed protocol. TCP OpenVPN is counted only after a valid OpenVPN hard-reset reply matching the random client session ID. UDP uses the same protocol-level validation over datagrams. A TCP connect or TLS handshake alone is not considered an OpenVPN/SSTP success. SSTP requires TLS plus a valid HTTP 200 response to the SSTP duplex request. L2TP is labeled as an IKE response check only; it does not prove IPsec authentication or an L2TP tunnel. ICMP loss is calculated only from ICMP echo replies; ICMP silence is not used to mark VPN protocols down.
 
-The ranking is an estimate, not a guarantee of Iranian DPI compatibility. Reported VPN Gate speed and session counts are server-provided metadata, not measurements made by this app. Deep Test requires a real OpenVPN CLI tunnel and is the strongest connection evidence.
+The ranking is an estimate, not a guarantee of Iranian DPI compatibility. Missing ICMP measurements are treated as unknown and do not create artificial packet loss or a latency penalty. Reported VPN Gate speed and session counts are server-provided metadata, not measurements made by this app. Deep Test checks repeated protocol handshakes without requiring an OpenVPN CLI. It does not authenticate credentials or prove a data-plane tunnel. Opening a saved profile uses the operating system file association for .ovpn; an installed VPN application is required to connect.
 
 ## Scope of this first Go milestone
 
