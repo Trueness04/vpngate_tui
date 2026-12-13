@@ -1,7 +1,7 @@
-name: Go rewrite CI
+name: Go and Desktop CI
 on:
   push:
-    branches: [rewrite/go]
+    branches: [rewrite/go, gui/wails]
   pull_request:
     branches: [master]
   workflow_dispatch:
@@ -60,3 +60,18 @@ jobs:
         with:
           name: vpngate-tui-${{ matrix.goos }}-${{ matrix.goarch }}
           path: dist/*
+  desktop-windows:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.x'
+          cache: true
+      - run: go mod tidy
+      - run: go build -tags gui -trimpath -ldflags="-s -w" -o dist/vpngate-desktop.exe .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vpngate-desktop-windows-amd64
+          path: dist/vpngate-desktop.exe
