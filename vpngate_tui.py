@@ -143,6 +143,7 @@ class Server:
     deep_msg: str = ""
     round_avgs: list = field(default_factory=list)
     tested: bool = False
+    test_error: str = ""
     final: float = 0.0
 
     @staticmethod
@@ -476,25 +477,55 @@ async def icmp_sample(ip: str, timeout: float):
         return None
 
 
+async def _safe_probe(awaitable, fallback):
+    """Keep one failed probe from aborting the entire server test."""
+    try:
+        return await awaitable
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        return fallback
+
+
 async def quick_test_one(s: Server, cfg: Config):
-    s.ping_samples, s.ovpn_samples, hs_any = [], [], False
-    tcp_results = await asyncio.gather(*(ovpn_sample(s, cfg.timeout, "tcp", s.port) for _ in range(min(3, cfg.samples))))
-    s.ovpn_tcp_ok = any(ok for _ms, ok in tcp_results)
-    for _ in range(cfg.samples):
-        s.ping_samples.append(await icmp_sample(s.ip, cfg.timeout))
-        ms, ok = await ovpn_sample(s, cfg.timeout)
-        s.ovpn_samples.append(ms)
-        hs_any = hs_any or ok
-        await asyncio.sleep(0.05)
-    s.ovpn_ok = hs_any
-    await probe_openvpn_udp(s, cfg)
-    (s.tls_ok, s.tls_ms, s.sstp_ok), (s.l2tp_ok, s.l2tp_ms) = await asyncio.gather(
-        tls_probe(s.ip, 443, s.sstp_host, cfg.timeout, sstp=True), l2tp_probe(s.ip, cfg.timeout)
+    # Reset stale values so a refresh/test never displays results from an older run.
+    s.test_error = ""
+    s.ping_samples, s.ovpn_samples = [], []
+    s.ovpn_ok = s.ovpn_tcp_ok = s.ovpn_udp_ok = None
+    s.ovpn_udp_ms = s.ovpn_udp_port = None
+    s.tls_ok = s.sstp_ok = s.l2tp_ok = None
+    s.tls_ms = s.l2tp_ms = None
+    s.deep_ok = None
+    s.round_avgs = []
+
+    # Run independent probes concurrently. ICMP failure must never block VPN checks.
+    ping_task = asyncio.gather(*(
+        _safe_probe(icmp_sample(s.ip, cfg.timeout), None) for _ in range(cfg.samples)
+    ))
+    tcp_task = asyncio.gather(*(
+        _safe_probe(ovpn_sample(s, cfg.timeout, "tcp", s.port), (None, False))
+        for _ in range(min(3, cfg.samples))
+    ))
+    ovpn_task = asyncio.gather(*(
+        _safe_probe(ovpn_sample(s, cfg.timeout), (None, False))
+        for _ in range(cfg.samples)
+    ))
+    udp_task = _safe_probe(probe_openvpn_udp(s, cfg), None)
+    tls_task = _safe_probe(tls_probe(s.ip, 443, s.sstp_host, cfg.timeout, sstp=True), (False, None, False))
+    l2tp_task = _safe_probe(l2tp_probe(s.ip, cfg.timeout), (False, None))
+
+    ping_results, tcp_results, ovpn_results, _, tls_result, l2tp_result = await asyncio.gather(
+        ping_task, tcp_task, ovpn_task, udp_task, tls_task, l2tp_task
     )
+    s.ping_samples = ping_results
+    s.ovpn_tcp_ok = any(ok for _ms, ok in tcp_results)
+    s.ovpn_samples = [ms for ms, _ok in ovpn_results]
+    s.ovpn_ok = any(ok for _ms, ok in ovpn_results)
+    s.tls_ok, s.tls_ms, s.sstp_ok = tls_result
+    s.l2tp_ok, s.l2tp_ms = l2tp_result
     s.round_avgs = [s.lat]
     s.tested = True
     compute_score(s)
-
 
 async def stability_round(s: Server, cfg: Config):
     probes = await asyncio.gather(*(icmp_sample(s.ip, cfg.timeout) for _ in range(cfg.samples)))
@@ -1532,7 +1563,15 @@ class VPNGateApp(App):
         async def one(s):
             nonlocal done
             async with sem:
-                await quick_test_one(s, self.cfg)
+                try:
+                    await quick_test_one(s, self.cfg)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:
+                    # Isolate failures per server; never cancel the remaining batch.
+                    s.test_error = f"{type(e).__name__}: {str(e)[:140]}"
+                    s.tested = True
+                    s.final = 0.0
             done += 1
             self.dirty = True
             self.progress(done, total)
