@@ -19,6 +19,7 @@ type GUIApp struct {
 	servers []Server
 	status string
 	mirrors, answered int
+	completed, total int
 	busy bool
 	opts options
 }
@@ -52,6 +53,8 @@ type Dashboard struct {
 	Status string `json:"status"`
 	Mirrors int `json:"mirrors"`
 	Answered int `json:"answered"`
+	Completed int `json:"completed"`
+	Total int `json:"total"`
 	Busy bool `json:"busy"`
 }
 
@@ -65,7 +68,7 @@ func (a *GUIApp) GetDashboard() Dashboard {
 	for _,s:=range a.servers {
 		items=append(items,ServerItem{IP:s.IP,Host:s.Host,Country:s.Country,CC:s.CC,Port:s.Port,Protocol:s.Proto,Ping:s.Latency,Jitter:s.Jitter,Loss:s.Loss,Score:s.Score,Speed:s.Speed,Sessions:s.Sessions,Tested:s.Tested,TCP:truth(s.OVPNTCP),UDP:truth(s.OVPNUDP),SSTP:truth(s.SSTP),Favorite:s.Favorite,Blacklisted:s.Blacklisted,TCPPort:s.OVPNTCPPort,UDPPort:s.OVPNUDPPort,DeepMessage:s.DeepMessage})
 	}
-	return Dashboard{Servers:items,Status:a.status,Mirrors:a.mirrors,Answered:a.answered,Busy:a.busy}
+	return Dashboard{Servers:items,Status:a.status,Mirrors:a.mirrors,Answered:a.answered,Completed:a.completed,Total:a.total,Busy:a.busy}
 }
 func (a *GUIApp) setStatus(s string) { a.mu.Lock();a.status=s;a.mu.Unlock();if a.ctx!=nil{runtime.EventsEmit(a.ctx,"dashboard:changed")} }
 func (a *GUIApp) Refresh() error {
@@ -82,13 +85,13 @@ func (a *GUIApp) Refresh() error {
 	return nil
 }
 func (a *GUIApp) TestAll() error {
-	a.mu.Lock();if a.busy{a.mu.Unlock();return fmt.Errorf("another operation is already running")};if len(a.servers)==0{a.mu.Unlock();return fmt.Errorf("fetch servers first")};a.busy=true;a.status="Running concurrent network diagnostics…";servers:=append([]Server(nil),a.servers...);a.mu.Unlock()
+	a.mu.Lock();if a.busy{a.mu.Unlock();return fmt.Errorf("another operation is already running")};if len(a.servers)==0{a.mu.Unlock();return fmt.Errorf("fetch servers first")};a.busy=true;a.completed=0;a.total=len(a.servers);a.status="Running concurrent network diagnostics…";servers:=append([]Server(nil),a.servers...);a.mu.Unlock()
 	if a.ctx!=nil{runtime.EventsEmit(a.ctx,"dashboard:changed")}
 	ctx,cancel:=context.WithTimeout(context.Background(),time.Duration(a.opts.timeout*10)*time.Duration(len(servers)+1)*time.Second);defer cancel()
 	sem:=make(chan struct{},a.opts.concurrency);var wg sync.WaitGroup
-	for i:=range servers{wg.Add(1);go func(i int){defer wg.Done();select{case sem<-struct{}{}:case <-ctx.Done():return};defer func(){<-sem}();testServer(ctx,&servers[i],time.Duration(a.opts.timeout)*time.Second)}(i)}
+	for i:=range servers{wg.Add(1);go func(i int){defer wg.Done();select{case sem<-struct{}{}:case <-ctx.Done():return};defer func(){<-sem}();testServer(ctx,&servers[i],time.Duration(a.opts.timeout)*time.Second);a.mu.Lock();a.servers[i]=servers[i];a.completed++;a.status=fmt.Sprintf("Diagnostics running · %d/%d endpoints tested",a.completed,a.total);a.mu.Unlock();if a.ctx!=nil{runtime.EventsEmit(a.ctx,"dashboard:changed")}}(i)}
 	wg.Wait()
-	a.mu.Lock();a.servers=servers;a.busy=false;a.status=fmt.Sprintf("Diagnostics complete · %d servers processed",len(servers));_ = persistStates(a.servers);a.mu.Unlock()
+	a.mu.Lock();a.servers=servers;a.busy=false;a.completed=a.total;a.status=fmt.Sprintf("Diagnostics complete · %d servers processed",len(servers));_ = persistStates(a.servers);a.mu.Unlock()
 	if a.ctx!=nil{runtime.EventsEmit(a.ctx,"dashboard:changed")}
 	return ctx.Err()
 }
