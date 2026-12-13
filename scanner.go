@@ -11,6 +11,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -117,7 +118,7 @@ func testServer(ctx context.Context,s *Server,timeout time.Duration){
 	s.Score=score(s)
 }
 func ikeInit()[]byte{b:=make([]byte,28);rand.Read(b[:8]);b[17]=0x10;b[18]=2;b[20]=0;b[21]=0;b[22]=0;b[23]=0;binary.BigEndian.PutUint32(b[24:],28);return b}
-func score(s *Server)float64{if !s.Tested{return 0};proto:=0.0;if truth(s.Deep)||truth(s.OVPNTCP)||truth(s.OVPNUDP){proto=100}else if truth(s.SSTP){proto=80};if proto==0{return 0};lat:=0.0;if s.Latency!=nil{lat=max(0,100-max(0,(*s.Latency-100)*.2))};jit:=100.0;if s.Jitter!=nil{jit=max(0,100-*s.Jitter*2)};loss:=100.0;if s.Loss!=nil{loss=max(0,100-*s.Loss)};speed:=min(100,float64(s.Speed)/1e6*1.5);load:=max(0,100-float64(s.Sessions)/3);return .4*proto+.2*lat+.15*jit+.15*loss+.05*speed+.05*load}
+func score(s *Server)float64{if !s.Tested{return 0};proto:=0.0;if truth(s.Deep)||truth(s.OVPNTCP)||truth(s.OVPNUDP){proto=100}else if truth(s.SSTP){proto=80};if proto==0{return 0};lat:=0.0;if s.Latency!=nil{lat=math.Max(0,100-math.Max(0,(*s.Latency-100)*.2))};jit:=100.0;if s.Jitter!=nil{jit=math.Max(0,100-*s.Jitter*2)};loss:=100.0;if s.Loss!=nil{loss=math.Max(0,100-*s.Loss)};speed:=math.Min(100,float64(s.Speed)/1e6*1.5);load:=math.Max(0,100-float64(s.Sessions)/3);return .4*proto+.2*lat+.15*jit+.15*loss+.05*speed+.05*load}
 func truth(p *bool)bool{return p!=nil&&*p}
 func saveOVPN(s Server,out string)error{name:=strings.NewReplacer(":","_","/","_","\\","_").Replace(s.Country+"-"+s.IP)+".ovpn";return os.WriteFile(filepath.Join(out,name),[]byte(s.Config),0600)}
 func deepTest(ctx context.Context, s *Server, timeout time.Duration) {
