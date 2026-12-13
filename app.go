@@ -69,7 +69,8 @@ func testAllCmd(all []Server,ids []int,seconds int)tea.Cmd{return func()tea.Msg{
 type batchTestMsg struct{servers []Server}
 type stabilityMsg struct{index int;server Server}
 func stabilityCmd(s Server,i,seconds int)tea.Cmd{return func()tea.Msg{ctx,c:=context.WithTimeout(context.Background(),time.Duration(seconds*30)*time.Second);defer c();stabilityTest(ctx,&s,time.Duration(seconds)*time.Second);return stabilityMsg{i,s}}}
-func floatValue(v *float64)float64{if v==nil{return 0};return *v}\nfunc deepCmd(s Server,i,seconds int)tea.Cmd{return func()tea.Msg{ctx,c:=context.WithTimeout(context.Background(),time.Duration(seconds*8)*time.Second);defer c();deepTest(ctx,&s,time.Duration(seconds*8)*time.Second);return deepMsg{i,s}}}
+func floatValue(v *float64)float64{if v==nil{return 0};return *v}
+func deepCmd(s Server,i,seconds int)tea.Cmd{return func()tea.Msg{ctx,c:=context.WithTimeout(context.Background(),time.Duration(seconds*8)*time.Second);defer c();deepTest(ctx,&s,time.Duration(seconds*8)*time.Second);return deepMsg{i,s}}}
 func(m model)View()string{
 	var b strings.Builder
 	b.WriteString(titleStyle.Render(" VPN GATE TUI — GO EDITION "));b.WriteString(muted.Render("  native Go · protocol evidence, not guesses"));b.WriteString("\n")
