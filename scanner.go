@@ -160,6 +160,7 @@ func startOpenVPN(s Server,out string) error {
 	var cmd *exec.Cmd
 	if isWindows(){cmd=exec.Command("cmd","/c","start","",path)}else if _,e:=exec.LookPath("open");e==nil{cmd=exec.Command("open",path)}else{cmd=exec.Command("xdg-open",path)}
 	if e:=cmd.Start();e!=nil{return fmt.Errorf("cannot open profile in the system VPN app: %w",e)}
+	go cmd.Wait()
 	return nil
 }
 func stabilityTest(ctx context.Context,s *Server,timeout time.Duration) {
