@@ -33,3 +33,17 @@ def test_rejects_wrong_opcode_session_and_truncated_reply():
     assert not ovpn_reset_reply(bytes([7 << 3]) + sid + struct.pack("!I", 0), sid, tcp=False)
     assert not ovpn_reset_reply(bytes([8 << 3]) + other + struct.pack("!I", 0), sid, tcp=False)
     assert not ovpn_reset_reply(struct.pack("!H", 99) + reply, sid, tcp=True)
+
+
+def test_parse_ovpn_keeps_udp_transport_and_configured_port():
+    from vpngate_tui import parse_ovpn
+
+    cfg = "client\\nproto udp4\\nremote 198.51.100.10 1194\\n"
+    assert parse_ovpn(cfg) == ("udp", 1194)
+
+
+def test_parse_ovpn_reads_tcp_client_and_port():
+    from vpngate_tui import parse_ovpn
+
+    cfg = "client\\nproto tcp-client\\nremote 198.51.100.20 443\\n"
+    assert parse_ovpn(cfg) == ("tcp", 443)
