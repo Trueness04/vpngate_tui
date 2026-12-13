@@ -457,7 +457,7 @@ async def l2tp_probe(ip, timeout):
 
 
 async def icmp_sample(ip: str, timeout: float):
-    """One ICMP echo probe. No reply is N/A when ICMP may be filtered."""
+    """One ICMP echo probe. No reply is N/A when ICMP may be filtered; never infer VPN failure from silence."""
     wait_ms = max(250, int(timeout * 1000))
     cmd = (["ping", "-n", "1", "-w", str(wait_ms), ip] if os.name == "nt"
            else ["ping", "-n", "-c", "1", "-W", str(max(1, int(timeout))), ip])
