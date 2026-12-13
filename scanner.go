@@ -155,7 +155,7 @@ func fetchServers(ctx context.Context,o options,status func(string))([]Server,in
 	return out,total,answered,nil
 }
 func tcpProbe(ctx context.Context,ip string,port int,timeout time.Duration)bool{d:=net.Dialer{Timeout:timeout};c,e:=d.DialContext(ctx,"tcp",net.JoinHostPort(ip,strconv.Itoa(port)));if e!=nil{return false};c.Close();return true}
-func udpExchange(ctx context.Context,ip string,port int,payload []byte,timeout time.Duration)([]byte,float64,error){c,e:=net.DialTimeout("udp",net.JoinHostPort(ip,strconv.Itoa(port)),timeout);if e!=nil{return nil,0,e};defer c.Close();c.SetDeadline(time.Now().Add(timeout));t:=time.Now();if _,e=c.Write(payload);e!=nil{return nil,0,e};b:=make([]byte,2048);n,e:=c.Read(b);return b[:n],float64(time.Since(t).Microseconds())/1000,e}
+func udpExchange(ctx context.Context,ip string,port int,payload []byte,timeout time.Duration)([]byte,float64,error){d:=net.Dialer{Timeout:timeout};c,e:=d.DialContext(ctx,"udp",net.JoinHostPort(ip,strconv.Itoa(port)));if e!=nil{return nil,0,e};defer c.Close();deadline:=time.Now().Add(timeout);if dl,ok:=ctx.Deadline();ok&&dl.Before(deadline){deadline=dl};_ = c.SetDeadline(deadline);t:=time.Now();if _,e=c.Write(payload);e!=nil{return nil,0,e};b:=make([]byte,2048);n,e:=c.Read(b);return b[:n],float64(time.Since(t).Microseconds())/1000,e}
 func ovpnReset(sid []byte,tcp bool)[]byte{b:=append([]byte{56},sid...);b=append(b,0,0,0,0);if tcp{p:=make([]byte,2);binary.BigEndian.PutUint16(p,uint16(len(b)));return append(p,b...)};return b}
 func ovpnReply(b,sid []byte,tcp bool)bool{if tcp{if len(b)<2{return false};n:=int(binary.BigEndian.Uint16(b[:2]));if n<13||len(b)<n+2{return false};b=b[2:n+2]};return len(b)>=13&&b[0]>>3==8&&bytes.Equal(b[1:9],sid)}
 func ovpnProbe(ctx context.Context,ip string,port int,proto string,timeout time.Duration)(bool,float64){sid:=make([]byte,8);rand.Read(sid);pkt:=ovpnReset(sid,proto=="tcp");if proto=="udp"{b,ms,e:=udpExchange(ctx,ip,port,pkt,timeout);return e==nil&&ovpnReply(b,sid,false),ms}
@@ -164,7 +164,8 @@ func ovpnProbe(ctx context.Context,ip string,port int,proto string,timeout time.
 func ping(ctx context.Context,ip string,timeout time.Duration)(float64,bool){args:=[]string{"-n","-c","1","-W",strconv.Itoa(max(1,int(timeout.Seconds()))),ip};if isWindows(){args=[]string{"-n","1","-w",strconv.Itoa(int(timeout.Milliseconds())),ip}};cmd:=exec.CommandContext(ctx,"ping",args...);b,e:=cmd.CombinedOutput();if e!=nil{return 0,false};re:=regexp.MustCompile(`time[=<]\s*([0-9.]+)\s*ms`);m:=re.FindSubmatch(b);if len(m)>1{v,_:=strconv.ParseFloat(string(m[1]),64);return v,true};return 0,false}
 func isWindows()bool{return os.PathSeparator=='\\'}
 func testServer(ctx context.Context,s *Server,timeout time.Duration){
-	s.PingSamples=nil;var mu sync.Mutex;var wg sync.WaitGroup
+	s.PingSamples=nil;s.Latency=nil;s.Jitter=nil;s.Loss=nil;s.OVPNTCP=nil;s.OVPNUDP=nil;s.OVPNUDPPort=0;s.SSTP=nil;s.TLS=nil;s.L2TP=nil;s.Deep=nil;s.DeepMessage="";s.Tested=false
+	var mu sync.Mutex;var wg sync.WaitGroup
 	for i:=0;i<3;i++{wg.Add(1);go func(){defer wg.Done();if ms,ok:=ping(ctx,s.IP,timeout);ok{mu.Lock();s.PingSamples=append(s.PingSamples,ms);mu.Unlock()}}()}
 	wg.Add(1);go func(){defer wg.Done();ok,_:=ovpnProbe(ctx,s.IP,s.Port,"tcp",timeout);s.OVPNTCP=boolp(ok)}()
 	wg.Add(1);go func(){defer wg.Done();ports:=[]int{s.Port,1194};for _,p:=range ports{ok,ms:=ovpnProbe(ctx,s.IP,p,"udp",timeout);if ok{s.OVPNUDP=boolp(true);s.OVPNUDPPort=p;_ = ms;return}};s.OVPNUDP=boolp(false)}()
@@ -193,14 +194,14 @@ func truth(p *bool)bool{return p!=nil&&*p}
 func saveOVPN(s Server,out string)error{name:=strings.NewReplacer(":","_","/","_","\\","_").Replace(s.Country+"-"+s.IP)+".ovpn";return os.WriteFile(filepath.Join(out,name),[]byte(s.Config),0600)}
 func deepTest(ctx context.Context,s *Server,timeout time.Duration) {
 	s.Deep=nil;s.DeepMessage="running native OpenVPN protocol handshake checks"
-	ports:=[]int{s.Port,1194};if s.Port==1194{ports=[]int{1194}}
+	ports:=[]int{s.Port,1194};if s.Port==1194{ports=[]int{1194}};ports=uniquePorts(ports)
 	type result struct{proto string;port int;ok bool}
 	results:=make(chan result,10);var wg sync.WaitGroup
 	for _,proto:=range []string{"tcp","udp"}{for _,port:=range ports{for n:=0;n<3;n++{wg.Add(1);go func(proto string,port int){defer wg.Done();ok,_:=ovpnProbe(ctx,s.IP,port,proto,timeout);results<-result{proto,port,ok}}(proto,port)}}}
 	go func(){wg.Wait();close(results)}()
-	tcpOK,udpOK,total:=0,0,0
-	for r:=range results{total++;if r.ok{if r.proto=="tcp"{tcpOK++}else{udpOK++}}}
-	if tcpOK+udpOK>=3{s.Deep=boolp(true);s.DeepMessage=fmt.Sprintf("OpenVPN control-channel handshake confirmed: TCP %d/6, UDP %d/6 (not an authenticated tunnel)",tcpOK,udpOK)}else{s.Deep=boolp(false);s.DeepMessage=fmt.Sprintf("No reliable OpenVPN handshake: TCP %d/6, UDP %d/6",tcpOK,udpOK)}
+	tcpOK,udpOK:=0,0
+	for r:=range results{if r.ok{if r.proto=="tcp"{tcpOK++}else{udpOK++}}}
+	if tcpOK+udpOK>=3{s.Deep=boolp(true);s.DeepMessage=fmt.Sprintf("OpenVPN control-channel handshake confirmed: TCP %d/%d, UDP %d/%d (not an authenticated tunnel)",tcpOK,3*len(ports),udpOK,3*len(ports))}else{s.Deep=boolp(false);s.DeepMessage=fmt.Sprintf("No reliable OpenVPN handshake: TCP %d/%d, UDP %d/%d",tcpOK,3*len(ports),udpOK,3*len(ports))}
 	if ctx.Err()!=nil{s.Deep=nil;s.DeepMessage="Deep test cancelled or timed out"}
 	s.Score=score(s)
 }
@@ -222,3 +223,5 @@ func stabilityTest(ctx context.Context,s *Server,timeout time.Duration) {
 	if len(lats)>1 { avg:=0.0;for _,v:=range lats{avg+=v};avg/=float64(len(lats));variance:=0.0;for _,v:=range lats{variance+=(v-avg)*(v-avg)};s.Jitter=fp(math.Sqrt(variance/float64(len(lats)))) }
 	s.Score=score(s)
 }
+
+func uniquePorts(in []int) []int { seen:=map[int]bool{};out:=make([]int,0,len(in));for _,p:=range in{if p>0&&p<65536&&!seen[p]{seen[p]=true;out=append(out,p)}};return out }
