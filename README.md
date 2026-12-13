@@ -45,7 +45,7 @@ The proxy applies to mirror-directory and server-list HTTP downloads. Direct VPN
 A dash means **not measured / unknown**, never a failed protocol.
 
 - OpenVPN TCP is counted only after a valid hard-reset reply matching the random client session ID. A TCP connect alone is not success.
-- OpenVPN UDP uses the same protocol-level validation over datagrams, independently of the profile transport.
+- OpenVPN TCP and UDP use the same protocol-level validation over datagrams/streams, independently of the profile transport. The scanner checks a bounded set of common VPN Gate ports and records the exact TCP and UDP port that returned a valid session-matched handshake; a merely open port is never counted as success.
 - SSTP requires TLS plus an HTTP 200 response to the SSTP duplex request. TLS alone is not SSTP success.
 - L2TP column reports an IKEv1 response check only. It does not prove IPsec authentication or an L2TP tunnel.
 - ICMP loss, latency and jitter are calculated only from echo replies. If ICMP is filtered, those metrics remain unknown and do not penalize the score.
@@ -59,6 +59,10 @@ Favorites and blacklist are persisted in `servers.json`; test history is appende
 
 ## Current port status
 
-The Go branch now contains mirror discovery from multiple sources, CSV/JSON mirror parsing, multi-mirror fetching and deduplication, VPN Gate CSV import, country/search/protocol filters, TCP/UDP/SSTP/IKE/ICMP probes, evidence-based ranking, three-round stability, native protocol Deep Test, system-associated profile opening, favorites/blacklist persistence, JSONL history, and CSV/JSON export.
+The Go branch now contains mirror discovery from multiple sources, CSV/JSON mirror parsing, multi-mirror fetching and deduplication, VPN Gate CSV import, country/search/protocol filters, TCP/UDP alternate-port discovery, SSTP/IKE/ICMP probes, evidence-based ranking, three-round stability, native protocol Deep Test, system-associated profile opening, favorites/blacklist persistence, JSONL history, and CSV/JSON export.
 
 The legacy Python release remains unchanged on `master`. The Go rewrite is built and tested separately before it replaces the published release.
+
+## Diagnostics roadmap
+
+The Go branch is being expanded in small, testable increments. The current follow-up adds bounded OpenVPN alternate-port discovery for both transports and reports the actual handshake-confirmed port. Planned next: per-probe failure classification (timeout/refused/unreachable/protocol mismatch), distinct Connectivity/Stability/Performance rankings, and scheduled monitoring with historical trend summaries. These planned items are not claimed as implemented yet.
