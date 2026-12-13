@@ -16,7 +16,7 @@ type refreshedMsg struct{ servers []Server; mirrors, answered int; err error }
 type testedMsg struct{ index int; server Server }
 type deepMsg struct{ index int; server Server }
 type model struct{
-	opts options; servers []Server; selected int; status string; busy bool; mode string; query string; country string
+	opts options; servers []Server; selected int; status string; busy bool; mode string; query string; country string; filter string
 	mirrors,answered int; width,height int; showAll bool
 }
 var titleStyle=lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("39"))
@@ -26,7 +26,7 @@ var bad=lipgloss.NewStyle().Foreground(lipgloss.Color("196"))
 var selectedStyle=lipgloss.NewStyle().Background(lipgloss.Color("24")).Foreground(lipgloss.Color("255"))
 func newModel(o options)model{return model{opts:o,status:"Ready — press r to fetch VPN Gate mirrors",width:110,height:32}}
 func(m model)Init()tea.Cmd{return nil}
-func(m model)visible()[]int{var a []int;for i,s:=range m.servers{if !m.showAll&&s.Blacklisted{continue};switch m.filter{case "TCP":if s.Proto!="tcp"{continue};case "UDP":if s.Proto!="udp"{continue};case "TCP/443":if s.Proto!="tcp"||s.Port!=443{continue};case "SSTP ✔":if !truth(s.SSTP){continue};case "L2TP ✔":if !truth(s.L2TP){continue};case "OpenVPN ✔":if !truth(s.OVPNTCP)&&!truth(s.OVPNUDP){continue};case "★ Favorites":if !s.Favorite{continue};case "Blacklist":if !s.Blacklisted{continue}};if m.country!=""&&!strings.EqualFold(s.Country,m.country)&&!strings.EqualFold(s.CC,m.country){continue};q:=strings.ToLower(m.query);if q!=""&&!strings.Contains(strings.ToLower(s.IP+" "+s.Host+" "+s.Country),q){continue};a=append(a,i)};sort.SliceStable(a,func(i,j int)bool{return m.servers[a[i]].Score>m.servers[a[j]].Score});return a}
+func(m model)visible()[]int{var a []int;for i,s:=range m.servers{switch m.filter{case "TCP":if s.Proto!="tcp"{continue};case "UDP":if s.Proto!="udp"{continue};case "TCP/443":if s.Proto!="tcp"||s.Port!=443{continue};case "SSTP ✔":if !truth(s.SSTP){continue};case "L2TP ✔":if !truth(s.L2TP){continue};case "OpenVPN ✔":if !truth(s.OVPNTCP)&&!truth(s.OVPNUDP){continue};case "★ Favorites":if !s.Favorite{continue};case "Blacklist":if !s.Blacklisted{continue}};if m.country!=""&&!strings.EqualFold(s.Country,m.country)&&!strings.EqualFold(s.CC,m.country){continue};q:=strings.ToLower(m.query);if q!=""&&!strings.Contains(strings.ToLower(s.IP+" "+s.Host+" "+s.Country),q){continue};a=append(a,i)};sort.SliceStable(a,func(i,j int)bool{return m.servers[a[i]].Score>m.servers[a[j]].Score});return a}
 func refreshCmd(o options)tea.Cmd{return func()tea.Msg{ctx,cancel:=context.WithTimeout(context.Background(),90*time.Second);defer cancel();s,n,a,e:=fetchServers(ctx,o,func(string){});return refreshedMsg{s,n,a,e}}}
 func(m model)Update(msg tea.Msg)(tea.Model,tea.Cmd){
 	switch x:=msg.(type){
@@ -68,7 +68,8 @@ func testCmd(s Server,i,seconds int)tea.Cmd{return func()tea.Msg{ctx,c:=context.
 func testAllCmd(all []Server,ids []int,seconds int)tea.Cmd{return func()tea.Msg{ctx,c:=context.WithTimeout(context.Background(),time.Duration(seconds*10)*time.Duration(len(ids)+1)*time.Second);defer c();sem:=make(chan struct{},24);var wg sync.WaitGroup;for _,idx:=range ids{wg.Add(1);go func(i int){defer wg.Done();select{case sem<-struct{}{}:case <-ctx.Done():return};defer func(){<-sem}();testServer(ctx,&all[i],time.Duration(seconds)*time.Second)}(idx)};wg.Wait();return batchTestMsg{all}}}
 type batchTestMsg struct{servers []Server}
 type stabilityMsg struct{index int;server Server}
-func stabilityCmd(s Server,i,seconds int)tea.Cmd{return func()tea.Msg{ctx,c:=context.WithTimeout(context.Background(),time.Duration(seconds*30)*time.Second);defer c();stabilityTest(ctx,&s,time.Duration(seconds)*time.Second);return stabilityMsg{i,s}}}\nfunc floatValue(v *float64)float64{if v==nil{return 0};return *v}\nfunc deepCmd(s Server,i,seconds int)tea.Cmd{return func()tea.Msg{ctx,c:=context.WithTimeout(context.Background(),time.Duration(seconds*8)*time.Second);defer c();deepTest(ctx,&s,time.Duration(seconds*8)*time.Second);return deepMsg{i,s}}}
+func stabilityCmd(s Server,i,seconds int)tea.Cmd{return func()tea.Msg{ctx,c:=context.WithTimeout(context.Background(),time.Duration(seconds*30)*time.Second);defer c();stabilityTest(ctx,&s,time.Duration(seconds)*time.Second);return stabilityMsg{i,s}}}
+func floatValue(v *float64)float64{if v==nil{return 0};return *v}\nfunc deepCmd(s Server,i,seconds int)tea.Cmd{return func()tea.Msg{ctx,c:=context.WithTimeout(context.Background(),time.Duration(seconds*8)*time.Second);defer c();deepTest(ctx,&s,time.Duration(seconds*8)*time.Second);return deepMsg{i,s}}}
 func(m model)View()string{
 	var b strings.Builder
 	b.WriteString(titleStyle.Render(" VPN GATE TUI — GO EDITION "));b.WriteString(muted.Render("  native Go · protocol evidence, not guesses"));b.WriteString("\n")
