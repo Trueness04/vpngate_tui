@@ -70,8 +70,10 @@ jobs:
           go-version: '1.23.x'
           cache: true
       - run: go mod tidy
-      - run: go build -tags gui -trimpath -ldflags="-s -w" -o dist/vpngate-desktop.exe .
+      - run: go run github.com/wailsapp/wails/v2/cmd/wails@v2.10.2 build -tags gui -clean -o vpngate-desktop
+      - run: if (!(Test-Path build/bin/vpngate-desktop.exe)) { throw "Wails desktop binary was not produced" }
+        shell: pwsh
       - uses: actions/upload-artifact@v4
         with:
           name: vpngate-desktop-windows-amd64
-          path: dist/vpngate-desktop.exe
+          path: build/bin/vpngate-desktop.exe
