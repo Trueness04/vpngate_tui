@@ -734,7 +734,7 @@ def parse_mirror_text(text: str) -> list[str]:
     from urllib.parse import urlsplit
     out = []
     # Mirror links may include /en/; query the API at the origin.
-    pattern = r"https?://[A-Za-z0-9.-]+:\\d{2,5}(?:/[^\\s\"'<>]*)?"
+    pattern = r"https?://[A-Za-z0-9.-]+:\d{2,5}(?:/[^\s\"'<>]*)?"
     for match in re.findall(pattern, text, re.I):
         try:
             parsed = urlsplit(match.rstrip(".,);"))
@@ -757,7 +757,7 @@ def parse_mirror_text(text: str) -> list[str]:
                 out += [_norm(m) for m in IP_URL_RE.findall(item)]
     except Exception:
         pass
-    for match in re.finditer(r"^\\s*((?:\\d{1,3}\\.){3}\\d{1,3})\\s*[,:;\\t ]\\s*(\\d{2,5})\\b", text, re.M):
+    for match in re.finditer(r"^\s*((?:\d{1,3}\.){3}\d{1,3})\s*[,:;\t ]\s*(\d{2,5})\b", text, re.M):
         out.append(f"http://{match.group(1)}:{match.group(2)}/")
     return list(dict.fromkeys(out))
 
