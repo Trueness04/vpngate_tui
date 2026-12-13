@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strconv"
 	"sync"
 	"strings"
 	"time"
@@ -135,7 +136,8 @@ func (m model) View() string {
 		if s.Latency!=nil { ping=fmt.Sprintf("%.1f ms",*s.Latency) }
 		if s.Jitter!=nil { jitter=fmt.Sprintf("%.1f ms",*s.Jitter) }
 		if s.Loss!=nil { loss=fmt.Sprintf("%.0f%%",*s.Loss) }
-		ovpn:=fmt.Sprintf("TCP %s   UDP %s",mark(s.OVPNTCP),mark(s.OVPNUDP))
+		tcpPort:="—";udpPort:="—";if s.OVPNTCPPort>0{tcpPort=strconv.Itoa(s.OVPNTCPPort)};if s.OVPNUDPPort>0{udpPort=strconv.Itoa(s.OVPNUDPPort)}
+		ovpn:=fmt.Sprintf("OpenVPN TCP %s :%s   UDP %s :%s",mark(s.OVPNTCP),tcpPort,mark(s.OVPNUDP),udpPort)
 		sstp:=fmt.Sprintf("SSTP %s   TLS %s   IKE %s",mark(s.SSTP),mark(s.TLS),mark(s.L2TP))
 		detail:=fmt.Sprintf("%s  ·  %s  ·  %s\n%s\nLatency %s    Jitter %s    ICMP loss %s\nReported %d Mbps  ·  %d sessions  ·  Score %.1f/100\nDeep test: %s",
 			titleStyle.Render(s.IP),s.Country,value(s.Host,"host unknown"),ovpn+"    "+sstp,ping,jitter,loss,s.Speed/1000000,s.Sessions,s.Score,value(s.DeepMessage,"Not run"))
