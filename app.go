@@ -19,11 +19,19 @@ type model struct{
 	opts options; servers []Server; selected int; status string; busy bool; mode string; query string; country string; filter string; sortBy string
 	mirrors,answered int; width,height int; showAll bool
 }
-var titleStyle=lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("39"))
-var muted=lipgloss.NewStyle().Foreground(lipgloss.Color("245"))
-var good=lipgloss.NewStyle().Foreground(lipgloss.Color("42"))
-var bad=lipgloss.NewStyle().Foreground(lipgloss.Color("196"))
-var selectedStyle=lipgloss.NewStyle().Background(lipgloss.Color("24")).Foreground(lipgloss.Color("255"))
+var (
+	titleStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#7DD3FC"))
+	subtitleStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#94A3B8"))
+	muted = lipgloss.NewStyle().Foreground(lipgloss.Color("#94A3B8"))
+	good = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#4ADE80"))
+	bad = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#FB7185"))
+	warn = lipgloss.NewStyle().Foreground(lipgloss.Color("#FBBF24"))
+	selectedStyle = lipgloss.NewStyle().Background(lipgloss.Color("#173B5E")).Foreground(lipgloss.Color("#F8FAFC")).Bold(true)
+	panelStyle = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("#2563EB")).Padding(0,1)
+	detailStyle = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("#475569")).Padding(0,1)
+	chipStyle = lipgloss.NewStyle().Background(lipgloss.Color("#1E293B")).Foreground(lipgloss.Color("#BAE6FD")).Padding(0,1)
+	headerRule = lipgloss.NewStyle().Foreground(lipgloss.Color("#334155"))
+)
 func newModel(o options)model{return model{opts:o,sortBy:"Score",status:"Ready — press r to fetch VPN Gate mirrors",width:110,height:32}}
 func(m model)Init()tea.Cmd{return nil}
 func(m model)visible()[]int{var a []int;for i,s:=range m.servers{switch m.filter{case "TCP":if s.Proto!="tcp"{continue};case "UDP":if s.Proto!="udp"{continue};case "TCP/443":if s.Proto!="tcp"||s.Port!=443{continue};case "SSTP ✔":if !truth(s.SSTP){continue};case "L2TP ✔":if !truth(s.L2TP){continue};case "OpenVPN ✔":if !truth(s.OVPNTCP)&&!truth(s.OVPNUDP){continue};case "★ Favorites":if !s.Favorite{continue};case "Blacklist":if !s.Blacklisted{continue}};if m.country!=""&&!strings.EqualFold(s.Country,m.country)&&!strings.EqualFold(s.CC,m.country){continue};q:=strings.ToLower(m.query);if q!=""&&!strings.Contains(strings.ToLower(s.IP+" "+s.Host+" "+s.Country),q){continue};a=append(a,i)};sort.SliceStable(a,func(i,j int)bool{x,y:=m.servers[a[i]],m.servers[a[j]];switch m.sortBy{case "Ping":if x.Latency==nil{return false};if y.Latency==nil{return true};return *x.Latency<*y.Latency;case "Jitter":if x.Jitter==nil{return false};if y.Jitter==nil{return true};return *x.Jitter<*y.Jitter;case "Speed":return x.Speed>y.Speed;case "Country":return x.Country<y.Country;default:return x.Score>y.Score}});return a}
@@ -77,24 +85,71 @@ type stabilityMsg struct{index int;server Server}
 func stabilityCmd(s Server,i,seconds int)tea.Cmd{return func()tea.Msg{ctx,c:=context.WithTimeout(context.Background(),time.Duration(seconds*30)*time.Second);defer c();stabilityTest(ctx,&s,time.Duration(seconds)*time.Second);return stabilityMsg{i,s}}}
 func floatValue(v *float64)float64{if v==nil{return 0};return *v}
 func deepCmd(s Server,i,seconds int)tea.Cmd{return func()tea.Msg{ctx,c:=context.WithTimeout(context.Background(),time.Duration(seconds*8)*time.Second);defer c();deepTest(ctx,&s,time.Duration(seconds*8)*time.Second);return deepMsg{i,s}}}
-func(m model)View()string{
+func (m model) View() string {
+	width:=m.width
+	if width<60 { width=60 }
+	if width>150 { width=150 }
+	inner:=width-4
+	if inner<48 { inner=48 }
 	var b strings.Builder
-	b.WriteString(titleStyle.Render(" VPN GATE TUI — GO EDITION "));b.WriteString(muted.Render("  native Go · protocol evidence, not guesses"));b.WriteString("\n")
-	b.WriteString(fmt.Sprintf("Filter: %s / %s   Sort: %s   Search: %s   Servers: %d   Mirrors: %d/%d\n",value(m.country,"All countries"),value(m.filter,"All"),m.sortBy,value(m.query,"—"),len(m.visible()),m.answered,m.mirrors))
-	b.WriteString(" #  COUNTRY              IP              PORT  TRANSPORT  PING    LOSS   OVPN-TCP OVPN-UDP SSTP L2TP SCORE\n")
-	b.WriteString(strings.Repeat("─",min(m.width,112))+"\n")
-	ids:=m.visible();limit:=m.height-10;if limit<5{limit=5};start:=0;if m.selected>=limit{start=m.selected-limit+1};end:=min(len(ids),start+limit)
-	for row:=start;row<end;row++{i:=ids[row];s:=m.servers[i];ping,loss:="—","—";if s.Latency!=nil{ping=fmt.Sprintf("%.0fms",*s.Latency)};if s.Loss!=nil{loss=fmt.Sprintf("%.0f%%",*s.Loss)}
-		line:=fmt.Sprintf("%3d %-20.20s %-15s %5d %-9s %7s %6s %-8s %-8s %-4s %-4s %5.0f",i+1,s.Country,s.IP,s.Port,strings.ToUpper(s.Proto),ping,loss,mark(s.OVPNTCP),mark(s.OVPNUDP),mark(s.SSTP),mark(s.L2TP),s.Score)
-		if row==m.selected{b.WriteString(selectedStyle.Render(line))}else{b.WriteString(line)};b.WriteByte('\n')
+
+	logo:=titleStyle.Render("VPN GATE")
+	tag:=chipStyle.Render("GO / NETWORK INTELLIGENCE")
+	b.WriteString(panelStyle.Width(inner).Render(lipgloss.JoinHorizontal(lipgloss.Center,logo,"  ",tag,"  ",subtitleStyle.Render("Live server diagnostics"))))
+	b.WriteByte('\n')
+
+	ids:=m.visible()
+	count:=len(ids)
+	country:=value(m.country,"All countries")
+	filter:=value(m.filter,"All protocols")
+	stats:=fmt.Sprintf("%d servers  ·  mirrors %d/%d  ·  sort %s",count,m.answered,m.mirrors,m.sortBy)
+	b.WriteString(muted.Render("  "+country+"   /   "+filter+"   /   "+value(m.query,"No search")+"   /   "+stats))
+	b.WriteString("\n"+headerRule.Render(strings.Repeat("━",inner))+"\n")
+
+	// Compact, aligned table with a clear distinction between untested and failed probes.
+	header:=fmt.Sprintf("%-3s %-18s %-15s %-5s %-5s %-7s %-6s %-5s %-5s %-5s %-6s","№","COUNTRY","IP","PORT","PROTO","PING","LOSS","TCP","UDP","SSTP","SCORE")
+	b.WriteString(titleStyle.Render(header)+"\n")
+	limit:=m.height-17
+	if limit<3 { limit=3 }
+	if limit>22 { limit=22 }
+	start:=0
+	if m.selected>=limit { start=m.selected-limit+1 }
+	end:=min(count,start+limit)
+	for row:=start;row<end;row++ {
+		i:=ids[row];s:=m.servers[i]
+		ping,loss:="—","—"
+		if s.Latency!=nil { ping=fmt.Sprintf("%.0fms",*s.Latency) }
+		if s.Loss!=nil { loss=fmt.Sprintf("%.0f%%",*s.Loss) }
+		line:=fmt.Sprintf("%-3d %-18.18s %-15s %-5d %-5s %-7s %-6s %-5s %-5s %-5s %-6.0f",i+1,s.Country,s.IP,s.Port,strings.ToUpper(s.Proto),ping,loss,shortMark(s.OVPNTCP),shortMark(s.OVPNUDP),shortMark(s.SSTP),s.Score)
+		if row==m.selected { b.WriteString(selectedStyle.Width(inner).Render(line)) } else { b.WriteString(" "+line) }
+		b.WriteByte('\n')
 	}
-	if len(ids)==0{b.WriteString(muted.Render("No servers. Press r to refresh or use --import servers.csv."));b.WriteByte('\n')}
-	b.WriteString("\n")
-	if len(ids)>0{idx:=ids[min(m.selected,len(ids)-1)];s:=m.servers[idx];b.WriteString(titleStyle.Render("Selected server details")+"\n");b.WriteString(fmt.Sprintf("%s · %s (%s) · advertised %d Mbps · sessions %d\n",s.IP,s.Host,s.Country,s.Speed,s.Sessions));b.WriteString(fmt.Sprintf("Evidence: TCP=%s UDP=%s SSTP=%s TLS=%s L2TP/IKE=%s Deep=%s\n",mark(s.OVPNTCP),mark(s.OVPNUDP),mark(s.SSTP),mark(s.TLS),mark(s.L2TP),deepMark(s.Deep)));if s.DeepMessage!=""{b.WriteString("Deep: "+s.DeepMessage+"\n")};b.WriteString("Score is based only on confirmed protocol response + measured ICMP latency/jitter/loss + reported load/speed. A dash is UNKNOWN, not failure.\n")}
-	if m.busy{b.WriteString(good.Render("● "+m.status))}else{b.WriteString(muted.Render(m.status))};b.WriteString("\n")
-	b.WriteString(muted.Render("r Refresh  t Test selected  T Test all  d Deep OpenVPN  n Country  / Search  s Save OVPN  f Favorite  x Blacklist  p Filter  u Stability  c Connect  e Export  h History  1-5 Sort  ↑↓ Select  Esc Clear  q Quit"))
-	if m.mode=="search"{b.WriteString("\nSearch: "+m.query+"▌")}else if m.mode=="country"{b.WriteString("\nCountry (name or ISO code): "+m.country+"▌")}
+	if count==0 {
+		b.WriteString("\n"+warn.Render("  No servers loaded. Press R to fetch live sources, or import a VPN Gate CSV.")+"\n")
+	}
+
+	// Selected server inspector.
+	if count>0 {
+		s:=m.servers[ids[min(m.selected,count-1)]]
+		ping,jitter,loss:="Unknown","Unknown","Unknown"
+		if s.Latency!=nil { ping=fmt.Sprintf("%.1f ms",*s.Latency) }
+		if s.Jitter!=nil { jitter=fmt.Sprintf("%.1f ms",*s.Jitter) }
+		if s.Loss!=nil { loss=fmt.Sprintf("%.0f%%",*s.Loss) }
+		ovpn:=fmt.Sprintf("TCP %s   UDP %s",mark(s.OVPNTCP),mark(s.OVPNUDP))
+		sstp:=fmt.Sprintf("SSTP %s   TLS %s   IKE %s",mark(s.SSTP),mark(s.TLS),mark(s.L2TP))
+		detail:=fmt.Sprintf("%s  ·  %s  ·  %s\n%s\nLatency %s    Jitter %s    ICMP loss %s\nReported %d Mbps  ·  %d sessions  ·  Score %.1f/100\nDeep test: %s",
+			titleStyle.Render(s.IP),s.Country,value(s.Host,"host unknown"),ovpn+"    "+sstp,ping,jitter,loss,s.Speed/1000000,s.Sessions,s.Score,value(s.DeepMessage,"Not run"))
+		b.WriteString("\n"+detailStyle.Width(inner).Render(detail)+"\n")
+	}
+	status:=m.status
+	if m.busy { status=good.Render("●  "+status) } else { status=muted.Render(status) }
+	b.WriteString("\n"+panelStyle.Width(inner).Render(status)+"\n")
+	help1:="R Refresh  T Test all  t Test selected  d Deep test  u Stability  n Country  / Search"
+	help2:="s Save profile  c Open profile  f Favorite  x Block  p Filter  e Export  h History  1–5 Sort  ↑↓ Move  q Quit"
+	b.WriteString(subtitleStyle.Render(help1+"\n"+help2))
+	if m.mode=="search" { b.WriteString("\n"+warn.Render("Search: "+m.query+"▌")) } else if m.mode=="country" { b.WriteString("\n"+warn.Render("Country or ISO code: "+m.country+"▌")) }
 	return b.String()
 }
+func shortMark(p *bool)string { if p==nil{return "—"};if *p{return good.Render("✓")};return bad.Render("×") }
 func mark(p *bool)string{if p==nil{return "—"};if *p{return good.Render("YES")};return bad.Render("NO")}
 func deepMark(p *bool)string{if p==nil{return "N/A"};return mark(p)}
