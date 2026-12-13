@@ -1,23 +1,20 @@
-# VPN Gate TUI — Initial release v1.0.0
+# Go rewrite preview
 
-Documentation: [English](https://github.com/Trueness04/vpngate_tui/blob/master/README.md) | [فارسی](https://github.com/Trueness04/vpngate_tui/blob/master/README.fa.md)
+This branch replaces the Python/Textual implementation with a native Go terminal application built on Bubble Tea and Lipgloss.
 
-VPN Gate TUI is a free and open-source terminal scanner for VPN Gate volunteer servers, with connectivity checks geared toward Iranian networks.
+## Included
 
-## Features
-- Discover daily VPN Gate mirrors and aggregate available volunteer servers.
-- Test OpenVPN TCP/UDP, preliminary SSTP and IKE/L2TP responsiveness.
-- Measure latency, jitter and lost responses; compare stability and server scores.
-- Optional authenticated OpenVPN connection tests and throughput measurements.
-- Save .ovpn files, export CSV/JSON, search and filter servers, and maintain local history.
+- Multi-source VPN Gate mirror discovery and concurrent CSV fetching/deduplication.
+- OpenVPN TCP and UDP protocol handshake probes, SSTP/TLS, IKEv1 response, and ICMP latency/loss/jitter.
+- Explicit evidence-based scoring with unknown ICMP treated neutrally.
+- Country and protocol filters, search, sorting, favorites and blacklist.
+- Three-round stability checks and native protocol Deep Test without requiring OpenVPN CLI.
+- OpenVPN profile saving/opening through the operating system's registered application.
+- JSONL test history and CSV/JSON exports.
+- Cross-platform Go CI for Windows, Linux x64/ARM64, and macOS Intel/ARM64.
 
-## Supported systems
-- Windows 10/11 x64
-- Linux x64 and ARM64
-- macOS Intel and Apple Silicon
+## Important limitations
 
-Extract the matching archive and run the executable in a terminal. An OpenVPN command-line client must be installed separately for actual OpenVPN connections and deep tests. No Python installation is required for packaged binaries.
+A successful OpenVPN control-channel handshake is not an authenticated VPN tunnel. An IKE response does not prove L2TP/IPsec authentication. Actual VPN connection requires an installed application associated with .ovpn files. Results vary by ISP and are not a guarantee of DPI bypass.
 
-**Security:** VPN Gate servers are operated by independent volunteers. Neither privacy nor accessibility is guaranteed. Binaries are unsigned.
-
-Checksums are published in SHA256SUMS.txt.
+The Python release on master is unchanged. This preview branch must pass the cross-platform build and real-network smoke tests before becoming the default release.
