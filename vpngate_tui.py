@@ -17,6 +17,7 @@ import argparse
 import asyncio
 import base64
 import csv
+import hashlib
 import json
 import os
 import random
@@ -793,18 +794,9 @@ async def discover_mirrors(cfg: Config, status: Callable[[str], None]) -> list[s
         status("Mirror list sources unreachable (GitHub/jsDelivr blocked?) - use --proxy or --mirror")
     elif stale_days is not None and stale_days > 3:
         status(f"WARNING: mirror list is {stale_days} days old (repo no longer updated) - mirrors are probably dead. Use --mirror / --proxy")
-    cached = []
-    if CACHE_FILE.exists():
-        try:
-            cached = json.loads(CACHE_FILE.read_text()).get("mirrors", [])
-        except Exception:
-            pass
     out = list(dict.fromkeys(found))
-    if not out:
-        out = cached  # yesterday's mirrors sometimes still live
-    # official site is filtered in Iran: only try it when a proxy is configured or nothing else is known
-    extra = OFFICIAL if (cfg.proxy or not out) else []
-    return list(dict.fromkeys(out + extra))
+    # Never fall back to yesterday's cached IP list: mirror addresses rotate daily.
+    return out
 
 
 FETCH_ERRORS: list[str] = []
@@ -942,27 +934,69 @@ def parse_snapshot_json(payload: str) -> list[dict]:
     return rows
 
 
-async def fetch_snapshot_fallback(cfg: Config, status: Callable[[str], None]) -> list[dict]:
-    """Fetch maintained HTTPS VPN Gate snapshots before volatile IP mirrors."""
-    async with httpx.AsyncClient(
-        proxy=cfg.proxy,
-        timeout=httpx.Timeout(22, connect=8),
-        follow_redirects=True,
-        headers=UA,
-    ) as client:
-        for url in SNAPSHOT_URLS:
+async def fetch_snapshot_fallback(cfg: Config, status: Callable[[str], None]) -> tuple[list[dict], int, int]:
+    """Fetch all mirrors from one fresh immutable snapshot; verify and merge every response."""
+    index_urls = [
+        "https://raw.githubusercontent.com/GeorgeXie2333/vpngate-list-mirror/main/latest.json",
+        "https://cdn.jsdelivr.net/gh/GeorgeXie2333/vpngate-list-mirror@main/latest.json",
+    ]
+    async with httpx.AsyncClient(proxy=cfg.proxy, timeout=httpx.Timeout(18, connect=7),
+                                 follow_redirects=True, headers=UA) as c:
+        async def get_index(url):
+            try:
+                r = await c.get(url); r.raise_for_status(); d = r.json()
+                commit = str(d.get("data_commit", ""))
+                stamp = datetime.datetime.fromisoformat(str(d["fetched_at"]).replace("Z", "+00:00"))
+                age = (datetime.datetime.now(datetime.timezone.utc) - stamp).total_seconds()
+                if d.get("schema_version") != 1 or not re.fullmatch(r"[0-9a-f]{40}", commit) or age < -300 or age > 86400:
+                    raise ValueError("invalid/stale snapshot index")
+                desc = d["files"]["data/servers.json"]
+                if not re.fullmatch(r"[0-9a-f]{64}", str(desc["sha256"])): raise ValueError("invalid SHA")
+                return d
+            except Exception as e:
+                FETCH_ERRORS.append(f"index {url.split('/')[2]}: {type(e).__name__}"); return None
+        indexes = [x for x in await asyncio.gather(*(get_index(u) for u in index_urls)) if x]
+        if not indexes:
+            status("No fresh snapshot index; stale data rejected")
+            return [], 0, len(index_urls)
+        idx = max(indexes, key=lambda x: x["fetched_at"])
+        commit, desc = idx["data_commit"], idx["files"]["data/servers.json"]
+        path = "data/servers.json"
+        urls = [
+            f"https://cdn.jsdelivr.net/gh/GeorgeXie2333/vpngate-list-mirror@{commit}/{path}",
+            f"https://fastly.jsdelivr.net/gh/GeorgeXie2333/vpngate-list-mirror@{commit}/{path}",
+            f"https://gcore.jsdelivr.net/gh/GeorgeXie2333/vpngate-list-mirror@{commit}/{path}",
+            f"https://testingcf.jsdelivr.net/gh/GeorgeXie2333/vpngate-list-mirror@{commit}/{path}",
+            f"https://quantil.jsdelivr.net/gh/GeorgeXie2333/vpngate-list-mirror@{commit}/{path}",
+            f"https://raw.githubusercontent.com/GeorgeXie2333/vpngate-list-mirror/{commit}/{path}",
+            "https://raw.githubusercontent.com/AbolDev/vpngate-mirror/main/vpngate.csv",
+            "https://cdn.jsdelivr.net/gh/AbolDev/vpngate-mirror@main/vpngate.csv",
+        ]
+        async def fetch(url):
             host = url.split("/")[2]
             try:
-                response = await client.get(url)
-                response.raise_for_status()
-                rows = parse_snapshot_json(response.text) if url.endswith(".json") else parse_api(response.text)
-                if rows:
-                    status(f"VPN Gate HTTPS source {host}: {len(rows)} servers")
-                    return rows
-                FETCH_ERRORS.append(f"snapshot {host}: HTTP {response.status_code}, no valid servers")
-            except Exception as exc:
-                FETCH_ERRORS.append(f"snapshot {host}: {type(exc).__name__}")
-    return []
+                r = await c.get(url); r.raise_for_status()
+                if "GeorgeXie2333" in url:
+                    if len(r.content) != int(desc["bytes"]) or hashlib.sha256(r.content).hexdigest() != desc["sha256"]:
+                        raise ValueError("SHA/size mismatch")
+                    rows = parse_snapshot_json(r.text)
+                else:
+                    rows = parse_api(r.text)
+                if not rows: raise ValueError("empty/invalid data")
+                return host, rows, None
+            except Exception as e:
+                return host, [], f"{host}: {type(e).__name__}"
+        results = await asyncio.gather(*(fetch(u) for u in urls))
+    merged, ok = {}, set()
+    for host, rows, err in results:
+        if err: FETCH_ERRORS.append(err); continue
+        ok.add(host)
+        for row in rows:
+            ip = row.get("IP")
+            if ip and (ip not in merged or _int(row.get("Score")) > _int(merged[ip].get("Score"))):
+                merged[ip] = row
+    status(f"HTTPS mirrors {len(ok)}/{len(urls)} OK · {len(merged)} unique servers · {idx['fetched_at']}")
+    return list(merged.values()), len(ok), len(urls)
 
 
 # ───────────────────────────── persistence ─────────────────────────────
@@ -1229,18 +1263,23 @@ class VPNGateApp(App):
             self._ingest(rows)
             self.set_status(f"Imported {len(rows)} servers from file")
             return
-        # HTTPS snapshot feeds first: daily mirror IPs rotate and cached addresses go stale.
-        self.set_status("Fetching VPN Gate server list from HTTPS sources…", True)
-        rows = await fetch_snapshot_fallback(self.cfg, self.set_status)
-        ok = 0
-        mirrors = []
-        if not rows:
-            mirrors = await discover_mirrors(self.cfg, self.set_status)
-            self.mirrors = mirrors
-            self.mirror_stats = (0, len(mirrors))
-            self.set_status(f"HTTPS sources unavailable - trying {len(mirrors)} mirror addresses…", True)
-            rows, ok = await fetch_all(self.cfg, mirrors, self.set_status)
-            self.mirror_stats = (ok, len(mirrors))
+        # Fetch all current feeds in parallel; never stop after the first mirror.
+        self.set_status("Refreshing all current VPN Gate mirrors…", True)
+        mirrors_task = asyncio.create_task(discover_mirrors(self.cfg, self.set_status))
+        snapshots_task = asyncio.create_task(fetch_snapshot_fallback(self.cfg, self.set_status))
+        mirrors = await mirrors_task
+        self.mirrors = mirrors
+        live_rows, live_ok = await fetch_all(self.cfg, mirrors, self.set_status) if mirrors else ([], 0)
+        snapshot_rows, snapshot_ok, snapshot_total = await snapshots_task
+        merged = {}
+        for row in snapshot_rows + live_rows:
+            ip = row.get("IP", "")
+            if ip and (ip not in merged or _int(row.get("Score")) > _int(merged[ip].get("Score"))):
+                merged[ip] = row
+        rows = list(merged.values())
+        ok = live_ok + snapshot_ok
+        self.mirror_stats = (ok, len(mirrors) + snapshot_total)
+        self.set_status(f"Merged {len(rows)} unique servers from {ok}/{len(mirrors) + snapshot_total} sources", True)
         if not rows and CACHE_FILE.exists():
             try:
                 cached_rows = json.loads(CACHE_FILE.read_text(encoding="utf-8")).get("rows", [])
