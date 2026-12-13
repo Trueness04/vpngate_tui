@@ -125,7 +125,7 @@ func (m model) View() string {
 		b.WriteByte('\n')
 	}
 	if count==0 {
-		b.WriteString("\n"+warn.Render("  No servers loaded. Press R to fetch live sources, or import a VPN Gate CSV.")+"\n")
+		b.WriteString("\n"+warn.Render("  No servers loaded. Press r to fetch live sources, or import a VPN Gate CSV.")+"\n")
 	}
 
 	// Selected server inspector.
@@ -144,7 +144,7 @@ func (m model) View() string {
 	status:=m.status
 	if m.busy { status=good.Render("●  "+status) } else { status=muted.Render(status) }
 	b.WriteString("\n"+panelStyle.Width(inner).Render(status)+"\n")
-	help1:="R Refresh  T Test all  t Test selected  d Deep test  u Stability  n Country  / Search"
+	help1:="r Refresh  T Test all  t Test selected  d Deep test  u Stability  n Country  / Search"
 	help2:="s Save profile  c Open profile  f Favorite  x Block  p Filter  e Export  h History  1–5 Sort  ↑↓ Move  q Quit"
 	b.WriteString(subtitleStyle.Render(help1+"\n"+help2))
 	if m.mode=="search" { b.WriteString("\n"+warn.Render("Search: "+m.query+"▌")) } else if m.mode=="country" { b.WriteString("\n"+warn.Render("Country or ISO code: "+m.country+"▌")) }
