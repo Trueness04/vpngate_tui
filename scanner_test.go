@@ -24,3 +24,11 @@ func TestIKEProbeHasValidHeaderAndSAProposal(t *testing.T) {
 	if int(binary.BigEndian.Uint32(p[24:28]))!=len(p) { t.Fatal("IKE length field mismatch") }
 	if p[28]!=0 || binary.BigEndian.Uint32(p[32:36])!=1 { t.Fatal("missing SA payload") }
 }
+
+func TestParseSnapshotJSON(t *testing.T) {
+	cfg:=base64.StdEncoding.EncodeToString([]byte("client\nproto udp\nremote 8.8.4.4 1194\n"))
+	doc:=`{"servers":[{"ip":"1.2.3.4","hostname":"vpn.example","country_name":"Japan","country_code":"JP","openvpn_config_base64":"`+cfg+`","score":88,"ping_ms":35.5,"speed_bps":1200000,"num_vpn_sessions":9},{"ip":"invalid","openvpn_config_base64":"bad"}]}`
+	rows,err:=parseSnapshotJSON([]byte(doc))
+	if err!=nil||len(rows)!=1{t.Fatalf("snapshot parse: %v, rows=%d",err,len(rows))}
+	if rows[0].Proto!="udp"||rows[0].Port!=1194||rows[0].ReportedScore!=88||rows[0].Country!="Japan"{t.Fatalf("bad snapshot row: %#v",rows[0])}
+}
