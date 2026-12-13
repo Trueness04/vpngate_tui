@@ -8,7 +8,7 @@ The GUI target uses Wails v2 and embeds the checked-in frontend assets:
 
 ```sh
 go mod tidy
-go build -tags gui -trimpath -o dist/vpngate-desktop .
+go run github.com/wailsapp/wails/v2/cmd/wails@v2.10.2 build -tags gui
 ```
 
 On Windows, install the WebView2 Runtime. On Linux, install the GTK3 and WebKit2GTK development packages required by Wails. On macOS, use the standard Xcode command-line tools.
