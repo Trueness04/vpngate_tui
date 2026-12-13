@@ -90,15 +90,15 @@ func discover(ctx context.Context,o options,status func(string))([]string,error)
 	if len(out)==0{return nil,fmt.Errorf("no mirror addresses discovered; use --proxy, --mirror or --import")}
 	return out,nil
 }
-func fetchServers(ctx context.Context,o options,status func(string))([]Server,int,error){
-	if o.importFile!=""{b,e:=os.ReadFile(o.importFile);if e!=nil{return nil,0,e};s,e:=parseVPNCSV(b);return s,1,e}
-	mirrors,e:=discover(ctx,o,status);if e!=nil{return nil,0,e}
-	c,e:=httpClient(o.proxy,12*time.Second);if e!=nil{return nil,len(mirrors),e}
+func fetchServers(ctx context.Context,o options,status func(string))([]Server,int,int,error){
+	if o.importFile!=""{b,e:=os.ReadFile(o.importFile);if e!=nil{return nil,0,0,e};s,e:=parseVPNCSV(b);return s,1,1,e}
+	mirrors,e:=discover(ctx,o,status);if e!=nil{return nil,0,0,e}
+	c,e:=httpClient(o.proxy,12*time.Second);if e!=nil{return nil,len(mirrors),0,e}
 	var mu sync.Mutex;all:=map[string]Server{};ok:=0;sem:=make(chan struct{},12);var wg sync.WaitGroup
 	for _,base:=range mirrors{wg.Add(1);go func(base string){defer wg.Done();sem<-struct{}{};defer func(){<-sem}();u:=strings.TrimRight(base,"/")+"/api/iphone/";b,e:=fetch(ctx,c,u);if e!=nil{status("Mirror unavailable: "+base+" ("+e.Error()+")");return};servers,e:=parseVPNCSV(b);if e!=nil||len(servers)==0{status("Mirror returned no valid VPN Gate CSV: "+base);return};mu.Lock();ok++;for _,s:=range servers{if old,yes:=all[s.IP];!yes||s.Speed>old.Speed{all[s.IP]=s}};mu.Unlock()}(base)}
 	wg.Wait();out:=make([]Server,0,len(all));for _,s:=range all{out=append(out,s)};sort.Slice(out,func(i,j int)bool{return out[i].Speed>out[j].Speed})
-	if len(out)==0{return nil,ok,fmt.Errorf("no valid servers fetched from %d mirrors (%d answered)",len(mirrors),ok)}
-	return out,ok,nil
+	if len(out)==0{return nil,len(mirrors),ok,fmt.Errorf("no valid servers fetched from %d mirrors (%d answered)",len(mirrors),ok)}
+	return out,len(mirrors),ok,nil
 }
 func tcpProbe(ctx context.Context,ip string,port int,timeout time.Duration)bool{d:=net.Dialer{Timeout:timeout};c,e:=d.DialContext(ctx,"tcp",net.JoinHostPort(ip,strconv.Itoa(port)));if e!=nil{return false};c.Close();return true}
 func udpExchange(ctx context.Context,ip string,port int,payload []byte,timeout time.Duration)([]byte,float64,error){c,e:=net.DialTimeout("udp",net.JoinHostPort(ip,strconv.Itoa(port)),timeout);if e!=nil{return nil,0,e};defer c.Close();c.SetDeadline(time.Now().Add(timeout));t:=time.Now();if _,e=c.Write(payload);e!=nil{return nil,0,e};b:=make([]byte,2048);n,e:=c.Read(b);return b[:n],float64(time.Since(t).Microseconds())/1000,e}
