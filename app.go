@@ -67,6 +67,7 @@ func(m model)Update(msg tea.Msg)(tea.Model,tea.Cmd){
 		case "a":if len(m.visible())>0{ids:=m.visible();var best *Server;for _,i:=range ids{s:=&m.servers[i];if s.Tested&&(truth(s.Deep)||truth(s.OVPNTCP)||truth(s.OVPNUDP)||truth(s.SSTP)){if best==nil||s.Score>best.Score{best=s}}};if best==nil{m.status="No verified candidate yet — run T to test all servers"}else if e:=startOpenVPN(*best,m.opts.out);e!=nil{m.status="Auto-best failed: "+e.Error()}else{m.status="Auto-best started "+best.IP}}
 		}
 	}
+	if len(m.visible())==0{m.selected=0}else if m.selected>=len(m.visible()){m.selected=len(m.visible())-1}
 	return m,nil
 }
 func testCmd(s Server,i,seconds int)tea.Cmd{return func()tea.Msg{ctx,c:=context.WithTimeout(context.Background(),time.Duration(seconds*8)*time.Second);defer c();testServer(ctx,&s,time.Duration(seconds)*time.Second);return testedMsg{i,s}}}
