@@ -80,7 +80,7 @@ class Config:
     out_dir: Path = field(default_factory=lambda: (Path.home() / "Downloads") if (Path.home() / "Downloads").exists() else Path.home() / "vpngate")
     samples: int = 5
     timeout: float = 4.0
-    concurrency: int = 60
+    concurrency: int = 20
     rounds: int = 3
     interval: int = 30
     stability_top: int = 30
@@ -356,7 +356,14 @@ async def ovpn_sample(s: Server, timeout: float):
     try:
         w.write(ovpn_reset(sid, True))
         await w.drain()
-        data = await asyncio.wait_for(r.read(64), timeout)
+        # Read a complete OpenVPN TCP frame; a single read() may return a partial frame.
+        prefix = await asyncio.wait_for(r.readexactly(2), timeout)
+        frame_size = struct.unpack("!H", prefix)[0]
+        if 13 <= frame_size <= 65535:
+            payload = await asyncio.wait_for(r.readexactly(frame_size), timeout)
+            data = prefix + payload
+        else:
+            data = prefix
         ok = ovpn_reset_reply(data, sid, True)
     except Exception:
         pass
@@ -428,8 +435,6 @@ async def quick_test_one(s: Server, cfg: Config):
         ms, ok = await ovpn_sample(s, cfg.timeout)
         s.samples.append(ms)
         hs_any = hs_any or ok
-        if i == 1 and not s.ok_samples:
-            break  # dead - stop wasting time
         await asyncio.sleep(0.05)
     s.ovpn_ok = hs_any
     (s.tls_ok, s.tls_ms, s.sstp_ok), (s.l2tp_ok, s.l2tp_ms) = await asyncio.gather(
