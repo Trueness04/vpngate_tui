@@ -118,11 +118,24 @@ func testServer(ctx context.Context,s *Server,timeout time.Duration){
 	wg.Add(1);go func(){defer wg.Done();conn,e:=tls.DialWithDialer(&net.Dialer{Timeout:timeout}, "tcp",net.JoinHostPort(s.IP,"443"),&tls.Config{InsecureSkipVerify:true,MinVersion:tls.VersionTLS10});if e!=nil{s.TLS=boolp(false);s.SSTP=boolp(false);return};defer conn.Close();s.TLS=boolp(true);conn.SetDeadline(time.Now().Add(timeout));fmt.Fprintf(conn,"SSTP_DUPLEX_POST %s HTTP/1.1\r\nHost: %s\r\nContent-Length: 18446744073709551615\r\nSSTPCORRELATIONID: {00000000-0000-0000-0000-000000000000}\r\n\r\n",sstpPath,s.Host);buf:=make([]byte,256);n,_:=conn.Read(buf);s.SSTP=boolp(bytes.HasPrefix(buf[:n],[]byte("HTTP/1.1 200")))}()
 	wg.Add(1);go func(){defer wg.Done();packet:=ikeInit();b,_,e:=udpExchange(ctx,s.IP,500,packet,timeout);s.L2TP=boolp(e==nil&&len(b)>=8&&bytes.Equal(b[:8],packet[:8]))}()
 	wg.Wait();s.Tested=true
-	if len(s.PingSamples)>0{avg:=0.0;for _,v:=range s.PingSamples{avg+=v};avg/=float64(len(s.PingSamples));s.Latency=fp(avg);dev:=0.0;for _,v:=range s.PingSamples{dev+=(v-avg)*(v-avg)};s.Jitter=fp(dev/float64(len(s.PingSamples)));s.Loss=fp(float64(3-len(s.PingSamples))/3*100)}
+	if len(s.PingSamples)>0{avg:=0.0;for _,v:=range s.PingSamples{avg+=v};avg/=float64(len(s.PingSamples));s.Latency=fp(avg);dev:=0.0;for _,v:=range s.PingSamples{dev+=(v-avg)*(v-avg)};s.Jitter=fp(math.Sqrt(dev/float64(len(s.PingSamples))));s.Loss=fp(float64(3-len(s.PingSamples))/3*100)}
 	s.Score=score(s)
 }
-func ikeInit()[]byte{b:=make([]byte,28);rand.Read(b[:8]);b[17]=0x10;b[18]=2;b[20]=0;b[21]=0;b[22]=0;b[23]=0;binary.BigEndian.PutUint32(b[24:],28);return b}
-func score(s *Server)float64{if !s.Tested{return 0};proto:=0.0;if truth(s.Deep)||truth(s.OVPNTCP)||truth(s.OVPNUDP){proto=100}else if truth(s.SSTP){proto=80};if proto==0{return 0};lat:=0.0;if s.Latency!=nil{lat=math.Max(0,100-math.Max(0,(*s.Latency-100)*.2))};jit:=100.0;if s.Jitter!=nil{jit=math.Max(0,100-*s.Jitter*2)};loss:=100.0;if s.Loss!=nil{loss=math.Max(0,100-*s.Loss)};speed:=math.Min(100,float64(s.Speed)/1e6*1.5);load:=math.Max(0,100-float64(s.Sessions)/3);return .4*proto+.2*lat+.15*jit+.15*loss+.05*speed+.05*load}
+func ikeInit()[]byte{
+	cookie:=make([]byte,8);_,_=rand.Read(cookie)
+	attr:=func(t,v uint16)[]byte{b:=make([]byte,4);binary.BigEndian.PutUint16(b,0x8000|t);binary.BigEndian.PutUint16(b[2:],v);return b}
+	transform:=func(num byte,last bool,enc uint16)[]byte{
+		attrs:=append(attr(1,enc),attr(2,2)...)
+		if enc==7{attrs=append(attrs,attr(14,128)...)}
+		attrs=append(attrs,attr(3,1)...);attrs=append(attrs,attr(4,2)...);attrs=append(attrs,attr(11,1)...);attrs=append(attrs,attr(12,28800)...)
+		b:=make([]byte,8);if last{b[0]=0}else{b[0]=3};binary.BigEndian.PutUint16(b[2:],uint16(8+len(attrs)));b[4]=num;b[5]=1;return append(b,attrs...)
+	}
+	transforms:=append(transform(1,false,7),transform(2,true,5)...)
+	prop:=make([]byte,8);binary.BigEndian.PutUint16(prop[2:],uint16(8+len(transforms)));prop[4]=1;prop[5]=1;prop[7]=2;prop=append(prop,transforms...)
+	sa:=make([]byte,12);binary.BigEndian.PutUint16(sa[2:],uint16(12+len(prop)));binary.BigEndian.PutUint32(sa[4:],1);binary.BigEndian.PutUint32(sa[8:],1);sa=append(sa,prop...)
+	h:=append(cookie,make([]byte,8)...);h=append(h,1,0x10,2,0,0,0,0,0);length:=make([]byte,4);binary.BigEndian.PutUint32(length,uint32(28+len(sa)));h=append(h,length...);return append(h,sa...)
+}
+func score(s *Server)float64{if !s.Tested{return 0};proto:=0.0;if truth(s.Deep)||truth(s.OVPNTCP)||truth(s.OVPNUDP){proto=100}else if truth(s.SSTP){proto=80};if proto==0{return 0};lat,jit,loss:=100.0,100.0,100.0;if s.Latency!=nil{lat=math.Max(0,100-math.Max(0,(*s.Latency-100)*.2))};if s.Jitter!=nil{jit=math.Max(0,100-*s.Jitter*2)};if s.Loss!=nil{loss=math.Max(0,100-*s.Loss)};speed:=math.Min(100,float64(s.Speed)/1e6*1.5);load:=math.Max(0,100-float64(s.Sessions)/3);return .4*proto+.2*lat+.15*jit+.15*loss+.05*speed+.05*load}
 func truth(p *bool)bool{return p!=nil&&*p}
 func saveOVPN(s Server,out string)error{name:=strings.NewReplacer(":","_","/","_","\\","_").Replace(s.Country+"-"+s.IP)+".ovpn";return os.WriteFile(filepath.Join(out,name),[]byte(s.Config),0600)}
 func deepTest(ctx context.Context, s *Server, timeout time.Duration) {
@@ -131,10 +144,14 @@ func deepTest(ctx context.Context, s *Server, timeout time.Duration) {
 	f, err := os.CreateTemp("", "vpngate-*.ovpn")
 	if err != nil { s.Deep=nil; s.DeepMessage="Local temp-file error: "+err.Error(); return }
 	defer os.Remove(f.Name())
+	auth,authErr:=os.CreateTemp("","vpngate-auth-*.txt")
+	if authErr!=nil{f.Close();s.Deep=nil;s.DeepMessage="Local auth-file error: "+authErr.Error();return}
+	defer os.Remove(auth.Name())
+	_,_=auth.WriteString("vpn\nvpn\n");auth.Close()
 	if _,err=f.WriteString(s.Config);err!=nil{f.Close();s.Deep=nil;s.DeepMessage="Cannot write temporary profile: "+err.Error();return}
 	f.Close()
 	runCtx,cancel:=context.WithTimeout(ctx,timeout);defer cancel()
-	cmd:=exec.CommandContext(runCtx,exe,"--config",f.Name(),"--route-nopull","--connect-timeout","10","--connect-retry-max","1","--verb","4")
+	cmd:=exec.CommandContext(runCtx,exe,"--config",f.Name(),"--auth-user-pass",auth.Name(),"--route-nopull","--connect-timeout","10","--connect-retry-max","1","--verb","4")
 	stdout,err:=cmd.StdoutPipe();if err!=nil{s.Deep=nil;s.DeepMessage="Local OpenVPN pipe error: "+err.Error();return}
 	var stderr strings.Builder;cmd.Stderr=&stderr
 	if err=cmd.Start();err!=nil{s.Deep=nil;s.DeepMessage="Cannot launch OpenVPN CLI: "+err.Error();return}
