@@ -28,7 +28,7 @@ def test_open_tcp_port_without_openvpn_or_sstp_handshake_scores_zero_protocol():
 def test_openvpn_handshake_is_ranked_above_sstp_handshake():
     ovpn = make_server()
     ovpn.tested = True
-    ovpn.ovpn_ok = True
+    ovpn.ovpn_tcp_ok = True
     ovpn.samples = [100, 110, 105, 115, 100]
     sstp = make_server()
     sstp.tested = True
