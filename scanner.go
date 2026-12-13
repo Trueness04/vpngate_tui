@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/csv"
+	"encoding/json"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -68,6 +69,8 @@ func parseMirrors(body []byte) []string {
 	seen:=map[string]bool{};var out []string
 	add:=func(raw string){u,e:=url.Parse(strings.TrimRight(raw,".,);"));if e!=nil||u.Hostname()==""{return};p:=u.Port();if p==""{return};v:=u.Scheme+"://"+net.JoinHostPort(u.Hostname(),p)+"/";if !seen[v]{seen[v]=true;out=append(out,v)}}
 	for _,m:=range ipPortRE.FindAllString(string(body),-1){add(m)}
+	var records []map[string]any
+	if json.Unmarshal(body,&records)==nil { for _,r:=range records { ip,_:=r["IP"].(string); port:=fmt.Sprint(r["PORT"]); if net.ParseIP(ip)!=nil { if n,e:=strconv.Atoi(port);e==nil&&n>0&&n<65536 { add("http://"+net.JoinHostPort(ip,strconv.Itoa(n))) } } } }
 	sc:=bufio.NewScanner(bytes.NewReader(body));for sc.Scan(){f:=strings.FieldsFunc(sc.Text(),func(r rune)bool{return r==','||r==':'||r==';'||r==' '||r=='\t'});if len(f)>=2&&net.ParseIP(f[0])!=nil{if p,e:=strconv.Atoi(f[1]);e==nil&&p>0&&p<65536{add("http://"+net.JoinHostPort(f[0],strconv.Itoa(p)))}}}
 	return out
 }
@@ -79,7 +82,7 @@ func httpClient(proxyURL string, timeout time.Duration)(*http.Client,error){
 func fetch(ctx context.Context,c *http.Client,raw string)([]byte,error){req,e:=http.NewRequestWithContext(ctx,"GET",raw,nil);if e!=nil{return nil,e};req.Header.Set("User-Agent",userAgent);resp,e:=c.Do(req);if e!=nil{return nil,e};defer resp.Body.Close();if resp.StatusCode!=200{return nil,fmt.Errorf("HTTP %d",resp.StatusCode)};return io.ReadAll(io.LimitReader(resp.Body,32<<20))}
 func discover(ctx context.Context,o options,status func(string))([]string,error){
 	c,e:=httpClient(o.proxy,15*time.Second);if e!=nil{return nil,e}
-	sources:=[]string{"https://www.vpngate.net/en/sites.aspx","https://www.vpngate.net/"}
+	sources:=[]string{"https://www.vpngate.net/en/sites.aspx","https://www.vpngate.net/","https://raw.githubusercontent.com/kusrabyzarc/vpngate-daily-mirrors/main/mirrors.csv","https://raw.githubusercontent.com/kusrabyzarc/vpngate-daily-mirrors/main/mirrors.json"}
 	var mu sync.Mutex;set:=map[string]bool{};var wg sync.WaitGroup
 	for _,u:=range sources{wg.Add(1);go func(u string){defer wg.Done();b,e:=fetch(ctx,c,u);if e!=nil{status("Mirror directory failed: "+u+" — "+e.Error());return};for _,m:=range parseMirrors(b){mu.Lock();set[m]=true;mu.Unlock()}}(u)}
 	for _,u:=range joinMirrors(o.mirrors){set[u]=true}
