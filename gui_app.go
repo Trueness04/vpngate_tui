@@ -91,7 +91,7 @@ func (a *GUIApp) TestAll() error {
 	sem:=make(chan struct{},a.opts.concurrency);var wg sync.WaitGroup
 	for i:=range servers{wg.Add(1);go func(i int){defer wg.Done();select{case sem<-struct{}{}:case <-ctx.Done():return};defer func(){<-sem}();testServer(ctx,&servers[i],time.Duration(a.opts.timeout)*time.Second);a.mu.Lock();a.servers[i]=servers[i];a.completed++;a.status=fmt.Sprintf("Diagnostics running · %d/%d endpoints tested",a.completed,a.total);a.mu.Unlock();if a.ctx!=nil{runtime.EventsEmit(a.ctx,"dashboard:changed")}}(i)}
 	wg.Wait()
-	a.mu.Lock();a.servers=servers;a.busy=false;a.completed=a.total;a.status=fmt.Sprintf("Diagnostics complete · %d servers processed",len(servers));_ = persistStates(a.servers);a.mu.Unlock()
+	a.mu.Lock();a.servers=servers;a.busy=false;a.status=fmt.Sprintf("Diagnostics finished · %d/%d endpoints processed",a.completed,a.total);_ = persistStates(a.servers);a.mu.Unlock()
 	if a.ctx!=nil{runtime.EventsEmit(a.ctx,"dashboard:changed")}
 	return ctx.Err()
 }
