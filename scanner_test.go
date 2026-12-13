@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/base64"
+	"encoding/binary"
 	"strings"
 	"testing"
 )
@@ -11,3 +12,15 @@ func TestParseVPNGateCSV(t *testing.T){cfg:="client\nproto udp\nremote 9.8.7.6 1
 func TestOVPNResetReply(t *testing.T){sid:=[]byte("12345678");reply:=append([]byte{64},sid...);reply=append(reply,make([]byte,4)...);if !ovpnReply(reply,sid,false){t.Fatal("valid reset reply rejected")};if ovpnReply(reply,[]byte("abcdefgh"),false){t.Fatal("wrong session accepted")}}
 func TestUnknownEvidenceDoesNotBecomeSuccess(t *testing.T){s:=&Server{Tested:true};if score(s)!=0{t.Fatal("untested protocol evidence must score zero")}}
 func TestCSVRejectsNonVPNRows(t *testing.T){s,_:=parseVPNCSV([]byte("#IP,CountryLong\n1.2.3.4,Japan\n"));if len(s)!=0{t.Fatal(strings.TrimSpace("expected no parsed rows"))}}
+
+func TestVerifiedProtocolWithFilteredICMPGetsNeutralMetrics(t *testing.T) {
+	s:=&Server{Tested:true,OVPNTCP:boolp(true)}
+	if got:=score(s);got<94 { t.Fatalf("missing ICMP data should be neutral, score=%v",got) }
+}
+func TestIKEProbeHasValidHeaderAndSAProposal(t *testing.T) {
+	p:=ikeInit()
+	if len(p)<40 { t.Fatalf("IKE packet too short: %d",len(p)) }
+	if p[16]!=1 || p[17]!=0x10 || p[18]!=2 { t.Fatalf("invalid IKEv1 header: %x",p[:28]) }
+	if int(binary.BigEndian.Uint32(p[24:28]))!=len(p) { t.Fatal("IKE length field mismatch") }
+	if p[28]!=0 || binary.BigEndian.Uint32(p[32:36])!=1 { t.Fatal("missing SA payload") }
+}
