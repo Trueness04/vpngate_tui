@@ -120,5 +120,36 @@ func ikeInit()[]byte{b:=make([]byte,28);rand.Read(b[:8]);b[17]=0x10;b[18]=2;b[20
 func score(s *Server)float64{if !s.Tested{return 0};proto:=0.0;if truth(s.Deep)||truth(s.OVPNTCP)||truth(s.OVPNUDP){proto=100}else if truth(s.SSTP){proto=80};if proto==0{return 0};lat:=0.0;if s.Latency!=nil{lat=max(0,100-max(0,(*s.Latency-100)*.2))};jit:=100.0;if s.Jitter!=nil{jit=max(0,100-*s.Jitter*2)};loss:=100.0;if s.Loss!=nil{loss=max(0,100-*s.Loss)};speed:=min(100,float64(s.Speed)/1e6*1.5);load:=max(0,100-float64(s.Sessions)/3);return .4*proto+.2*lat+.15*jit+.15*loss+.05*speed+.05*load}
 func truth(p *bool)bool{return p!=nil&&*p}
 func saveOVPN(s Server,out string)error{name:=strings.NewReplacer(":","_","/","_","\\","_").Replace(s.Country+"-"+s.IP)+".ovpn";return os.WriteFile(filepath.Join(out,name),[]byte(s.Config),0600)}
-func deepTest(ctx context.Context,s *Server,timeout time.Duration){exe,e:=exec.LookPath("openvpn");if e!=nil{s.Deep=nil;s.DeepMessage="OpenVPN Community CLI not found (OpenVPN Connect is not the CLI engine)";return};f,e:=os.CreateTemp("","vpngate-*.ovpn");if e!=nil{s.Deep=nil;s.DeepMessage="Local temp-file error: "+e.Error();return};defer os.Remove(f.Name());f.WriteString(s.Config);f.Close();ctx,cancel:=context.WithTimeout(ctx,timeout);defer cancel();cmd:=exec.CommandContext(ctx,exe,"--config",f.Name(),"--connect-timeout","10","--connect-retry-max","1","--verb","3");b,e:=cmd.CombinedOutput();msg:=string(b);if e!=nil{s.Deep=boolp(false);if strings.Contains(strings.ToLower(msg),"tun")||strings.Contains(strings.ToLower(msg),"permission"){s.Deep=nil};s.DeepMessage=lastLines(msg,5);return};s.Deep=boolp(true);s.DeepMessage="OpenVPN process exited successfully"}
+func deepTest(ctx context.Context, s *Server, timeout time.Duration) {
+	exe, err := exec.LookPath("openvpn")
+	if err != nil { s.Deep=nil; s.DeepMessage="OpenVPN Community CLI not found; OpenVPN Connect is not a CLI engine"; return }
+	f, err := os.CreateTemp("", "vpngate-*.ovpn")
+	if err != nil { s.Deep=nil; s.DeepMessage="Local temp-file error: "+err.Error(); return }
+	defer os.Remove(f.Name())
+	if _,err=f.WriteString(s.Config);err!=nil{f.Close();s.Deep=nil;s.DeepMessage="Cannot write temporary profile: "+err.Error();return}
+	f.Close()
+	runCtx,cancel:=context.WithTimeout(ctx,timeout);defer cancel()
+	cmd:=exec.CommandContext(runCtx,exe,"--config",f.Name(),"--route-nopull","--connect-timeout","10","--connect-retry-max","1","--verb","4")
+	stdout,err:=cmd.StdoutPipe();if err!=nil{s.Deep=nil;s.DeepMessage="Local OpenVPN pipe error: "+err.Error();return}
+	var stderr strings.Builder;cmd.Stderr=&stderr
+	if err=cmd.Start();err!=nil{s.Deep=nil;s.DeepMessage="Cannot launch OpenVPN CLI: "+err.Error();return}
+	lines:=make(chan string,128)
+	go func(){sc:=bufio.NewScanner(stdout);sc.Buffer(make([]byte,4096),1<<20);for sc.Scan(){select{case lines<-sc.Text():default:}};close(lines)}()
+	var tail []string;connected,localFailure:=false,false
+	timer:=time.NewTimer(timeout);defer timer.Stop()
+loop:
+	for{select{
+	case line,ok:=<-lines:
+		if !ok{break loop};tail=append(tail,line);if len(tail)>10{tail=tail[len(tail)-10:]}
+		up:=strings.ToUpper(line);if strings.Contains(line,"Initialization Sequence Completed"){connected=true;break loop}
+		for _,marker:=range []string{"TUNSETIFF","ACCESS IS DENIED","OPERATION NOT PERMITTED","PRIVILEGE","ADAPTER","CANNOT OPEN TUN","CREATEFILE FAILED"}{if strings.Contains(up,marker){localFailure=true}}
+	case <-timer.C:break loop
+	case <-runCtx.Done():break loop
+	}}
+	if cmd.Process!=nil{_ = cmd.Process.Kill()};_ = cmd.Wait()
+	out:=strings.Join(tail," | ");if stderr.Len()>0{out+=" | "+lastLines(stderr.String(),4)}
+	if connected{s.Deep=boolp(true);s.DeepMessage="Connected: OpenVPN reported Initialization Sequence Completed";return}
+	if localFailure||strings.Contains(strings.ToLower(out),"permission")||strings.Contains(strings.ToLower(out),"tun/tap"){s.Deep=nil;s.DeepMessage="Local TUN/driver/permission failure: "+lastLines(out,5);return}
+	s.Deep=boolp(false);if out==""{out="No OpenVPN initialization before timeout or remote handshake failure"};s.DeepMessage=lastLines(out,5)
+}
 func lastLines(s string,n int)string{a:=strings.Split(strings.TrimSpace(s),"\n");if len(a)>n{a=a[len(a)-n:]};return strings.Join(a," | ")}
