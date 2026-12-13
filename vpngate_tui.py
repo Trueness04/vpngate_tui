@@ -986,7 +986,7 @@ async def fetch_snapshot_fallback(cfg: Config, status: Callable[[str], None]) ->
             ip = row.get("IP")
             if ip and (ip not in merged or _int(row.get("Score")) > _int(merged[ip].get("Score"))):
                 merged[ip] = row
-    status(f"HTTPS mirrors {{ok}/{len(urls)} OK · {len(merged)} unique servers · {idx['fetched_at']}")
+    status(f"HTTPS mirrors {ok}/{len(urls)} OK · {len(merged)} unique servers · {idx['fetched_at']}")
     return list(merged.values()), ok, len(urls)
 
 
