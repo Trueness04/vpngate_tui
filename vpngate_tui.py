@@ -248,7 +248,7 @@ def compute_score(s: Server) -> float:
     if not s.tested:
         s.final = 0.0
         return s.final
-    protocol_s = 100.0 if (s.deep_ok is True or s.ovpn_ok or s.ovpn_udp_ok) else 80.0 if s.sstp_ok else 0.0
+    protocol_s = 100.0 if (s.deep_ok is True or s.ovpn_tcp_ok or s.ovpn_udp_ok) else 80.0 if s.sstp_ok else 0.0
     if protocol_s == 0.0:
         s.final = 0.0
         return s.final
