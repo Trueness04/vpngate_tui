@@ -245,6 +245,9 @@ def compute_score(s: Server) -> float:
         s.final = 0.0
         return s.final
     protocol_s = 100.0 if (s.deep_ok is True or s.ovpn_ok) else 80.0 if s.sstp_ok else 0.0
+    if protocol_s == 0.0:
+        s.final = 0.0
+        return s.final
     lat = s.lat
     latency_s = max(0.0, 100.0 - max(0.0, (lat - 100.0) * 0.20)) if lat is not None else 0.0
     jitter_s = max(0.0, 100.0 - s.jitter * 2.0) if s.ok_samples else 0.0
