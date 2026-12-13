@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"sync"
 	"strings"
 	"time"
 
@@ -47,7 +48,7 @@ func(m model)Update(msg tea.Msg)(tea.Model,tea.Cmd){
 		case "n":m.mode="country";m.country=""
 		case "esc":m.query="";m.country=""
 		case "t":if !m.busy&&len(m.visible())>0{idx:=m.visible()[m.selected];m.busy=true;m.status="Running independent TCP/UDP/TLS/IKE/ICMP probes…";return m,testCmd(m.servers[idx],idx,m.opts.timeout)}
-		case "T":if !m.busy&&len(m.visible())>0{ids:=m.visible();m.busy=true;m.status=fmt.Sprintf("Testing %d servers (one by one)…",len(ids));return m,testAllCmd(m.servers,ids,m.opts.timeout)}
+		case "T":if !m.busy&&len(m.visible())>0{ids:=m.visible();m.busy=true;m.status=fmt.Sprintf("Testing %d servers (24 concurrent workers)…",len(ids));return m,testAllCmd(m.servers,ids,m.opts.timeout)}
 		case "d":if !m.busy&&len(m.visible())>0{idx:=m.visible()[m.selected];m.busy=true;m.status="Starting real OpenVPN CLI deep test…";return m,deepCmd(m.servers[idx],idx,m.opts.timeout)}
 		case "s":if len(m.visible())>0{idx:=m.visible()[m.selected];if e:=saveOVPN(m.servers[idx],m.opts.out);e!=nil{m.status="Save failed: "+e.Error()}else{m.status="Saved .ovpn to "+m.opts.out}}
 		case "f":if len(m.visible())>0{idx:=m.visible()[m.selected];m.servers[idx].Favorite=!m.servers[idx].Favorite}
@@ -57,7 +58,7 @@ func(m model)Update(msg tea.Msg)(tea.Model,tea.Cmd){
 	return m,nil
 }
 func testCmd(s Server,i,seconds int)tea.Cmd{return func()tea.Msg{ctx,c:=context.WithTimeout(context.Background(),time.Duration(seconds*8)*time.Second);defer c();testServer(ctx,&s,time.Duration(seconds)*time.Second);return testedMsg{i,s}}}
-func testAllCmd(all []Server,ids []int,seconds int)tea.Cmd{return func()tea.Msg{ctx,c:=context.WithTimeout(context.Background(),time.Duration(seconds*8*len(ids))*time.Second);defer c();for _,i:=range ids{testServer(ctx,&all[i],time.Duration(seconds)*time.Second)};return batchTestMsg{all}}}
+func testAllCmd(all []Server,ids []int,seconds int)tea.Cmd{return func()tea.Msg{ctx,c:=context.WithTimeout(context.Background(),time.Duration(seconds*10)*time.Duration(len(ids)+1)*time.Second);defer c();sem:=make(chan struct{},24);var wg sync.WaitGroup;for _,idx:=range ids{wg.Add(1);go func(i int){defer wg.Done();select{case sem<-struct{}{}:case <-ctx.Done():return};defer func(){<-sem}();testServer(ctx,&all[i],time.Duration(seconds)*time.Second)}(idx)};wg.Wait();return batchTestMsg{all}}}
 type batchTestMsg struct{servers []Server}
 func deepCmd(s Server,i,seconds int)tea.Cmd{return func()tea.Msg{ctx,c:=context.WithTimeout(context.Background(),time.Duration(seconds*8)*time.Second);defer c();deepTest(ctx,&s,time.Duration(seconds*8)*time.Second);return deepMsg{i,s}}}
 func(m model)View()string{
