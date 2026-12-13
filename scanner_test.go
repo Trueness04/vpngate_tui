@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseMirrorsDeduplicatesOrigins(t *testing.T){got:=parseMirrors([]byte("mirror http://1.2.3.4:8080/en/ and http://1.2.3.4:8080/"));if len(got)!=1||got[0]!="http://1.2.3.4:8080/"{t.Fatalf("unexpected mirrors: %#v",got)}}
@@ -31,4 +33,26 @@ func TestParseSnapshotJSON(t *testing.T) {
 	rows,err:=parseSnapshotJSON([]byte(doc))
 	if err!=nil||len(rows)!=1{t.Fatalf("snapshot parse: %v, rows=%d",err,len(rows))}
 	if rows[0].Proto!="udp"||rows[0].Port!=1194||rows[0].ReportedScore!=88||rows[0].Country!="Japan"{t.Fatalf("bad snapshot row: %#v",rows[0])}
+}
+
+func TestUniquePorts(t *testing.T) {
+	got:=uniquePorts([]int{443,1194,443,0,65536,-1})
+	if len(got)!=2||got[0]!=443||got[1]!=1194 { t.Fatalf("unexpected ports: %#v",got) }
+}
+func TestDeepTestUsesActualAttemptDenominator(t *testing.T) {
+	ctx,cancel:=context.WithTimeout(context.Background(),time.Second)
+	defer cancel()
+	s:=Server{IP:"127.0.0.1",Port:1194}
+	deepTest(ctx,&s,10*time.Millisecond)
+	if s.DeepMessage==""||!strings.Contains(s.DeepMessage,"TCP 0/3, UDP 0/3") {
+		t.Fatalf("deep-test denominator is wrong: %q",s.DeepMessage)
+	}
+}
+func TestViewRendersDashboardAndUnknownState(t *testing.T) {
+	m:=newModel(options{})
+	m.width=100;m.height=30
+	got:=m.View()
+	for _,want:=range []string{"VPN GATE","GO / NETWORK INTELLIGENCE","No servers loaded","R Refresh"} {
+		if !strings.Contains(got,want) { t.Fatalf("view missing %q",want) }
+	}
 }
