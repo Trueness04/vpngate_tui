@@ -52,7 +52,7 @@ func TestViewRendersDashboardAndUnknownState(t *testing.T) {
 	m:=newModel(options{})
 	m.width=100;m.height=30
 	got:=m.View()
-	for _,want:=range []string{"VPN GATE","GO / NETWORK INTELLIGENCE","No servers loaded","R Refresh"} {
+	for _,want:=range []string{"VPN GATE","GO / NETWORK INTELLIGENCE","No servers loaded","r Refresh"} {
 		if !strings.Contains(got,want) { t.Fatalf("view missing %q",want) }
 	}
 }
