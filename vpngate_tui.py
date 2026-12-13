@@ -126,6 +126,9 @@ class Server:
     # test results
     samples: list = field(default_factory=list)
     ovpn_ok: Optional[bool] = None
+    ovpn_udp_ok: Optional[bool] = None
+    ovpn_udp_ms: Optional[float] = None
+    ovpn_udp_port: Optional[int] = None
     tls_ok: Optional[bool] = None
     tls_ms: Optional[float] = None
     sstp_ok: Optional[bool] = None
@@ -233,7 +236,7 @@ def parse_api(text: str) -> list[dict]:
 def compat_score(s: Server) -> float:
     """Observed protocol response only; not a prediction of Iranian DPI behavior."""
     if not s.tested: return 0.0
-    if s.deep_ok is True or s.ovpn_ok: return 100.0
+    if s.deep_ok is True or s.ovpn_ok or s.ovpn_udp_ok: return 100.0
     if s.sstp_ok: return 80.0
     # TLS-only and IKE_SA_INIT responses do not prove a VPN session.
     return 0.0
@@ -244,7 +247,7 @@ def compute_score(s: Server) -> float:
     if not s.tested:
         s.final = 0.0
         return s.final
-    protocol_s = 100.0 if (s.deep_ok is True or s.ovpn_ok) else 80.0 if s.sstp_ok else 0.0
+    protocol_s = 100.0 if (s.deep_ok is True or s.ovpn_ok or s.ovpn_udp_ok) else 80.0 if s.sstp_ok else 0.0
     if protocol_s == 0.0:
         s.final = 0.0
         return s.final
@@ -364,6 +367,29 @@ async def ovpn_sample(s: Server, timeout: float):
     return (ms if ok else None), ok
 
 
+async def ovpn_udp_probe(ip: str, port: int, timeout: float):
+    """Probe an OpenVPN UDP endpoint using a v2 hard-reset exchange."""
+    sid = os.urandom(8)
+    data, rtt = await udp_exchange(ip, port, ovpn_reset(sid, False), timeout)
+    ok = ovpn_reset_reply(data, sid, False)
+    return (rtt if ok else None), ok
+
+
+async def probe_openvpn_udp(s: Server, cfg: Config):
+    """Try UDP on the advertised port and standard OpenVPN UDP/1194."""
+    for port in dict.fromkeys([s.port, 1194]):
+        vals = await asyncio.gather(*(ovpn_udp_probe(s.ip, port, cfg.timeout)
+                                     for _ in range(min(3, cfg.samples))))
+        good = [ms for ms, ok in vals if ok and ms is not None]
+        if good:
+            s.ovpn_udp_ok = True
+            s.ovpn_udp_port = port
+            s.ovpn_udp_ms = statistics.fmean(good)
+            return
+    s.ovpn_udp_ok = False
+    s.ovpn_udp_port = None
+    s.ovpn_udp_ms = None
+
 async def tls_probe(ip, port, sni, timeout, sstp=False):
     """TLS handshake (+ real SSTP_DUPLEX_POST probe). Returns (tls_ok, tls_ms, sstp_ok)."""
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -430,6 +456,7 @@ async def quick_test_one(s: Server, cfg: Config):
         hs_any = hs_any or ok
         await asyncio.sleep(0.05)
     s.ovpn_ok = hs_any
+    await probe_openvpn_udp(s, cfg)
     (s.tls_ok, s.tls_ms, s.sstp_ok), (s.l2tp_ok, s.l2tp_ms) = await asyncio.gather(
         tls_probe(s.ip, 443, s.sstp_host, cfg.timeout, sstp=True), l2tp_probe(s.ip, cfg.timeout)
     )
@@ -1217,7 +1244,7 @@ class VPNGateApp(App):
         t.border_title = "Servers"
         self.query_one("#detail").border_title = "Details"
         for label, w in [("★", 1), ("#", 3), ("Country", 22), ("IP", 15), ("Proto", 5), ("Port", 5), ("Ping", 5), ("Jit", 4),
-                         ("Loss", 5), ("OVPN", 4), ("SSTP", 4), ("L2TP", 4), ("Deep", 4), ("Score", 14), ("Mbps", 6), ("Sess", 5)]:
+                         ("Loss", 5), ("OVPN-T", 5), ("OVPN-U", 5), ("SSTP", 4), ("L2TP", 4), ("Deep", 4), ("Score", 14), ("Mbps", 6), ("Sess", 5)]:
             t.add_column(label, width=w)
         self.set_interval(0.4, self._tick)
         self.action_refresh()
@@ -1360,7 +1387,7 @@ class VPNGateApp(App):
                 Text("★", style="yellow") if s.ip in self.fav else "", str(i), f"{flag(s.cc)} {s.country}"[:24], s.ip, s.proto.upper(), str(s.port),
                 fmt_ms(s.lat), fmt_ms(s.jitter) if s.ok_samples else Text("—", style="dim"),
                 Text(f"{s.loss:.0f}%", style="green" if s.loss == 0 else "yellow" if s.loss < 40 else "red") if s.tested else Text("·", style="dim"),
-                mark(s.ovpn_ok),
+                mark(s.ovpn_ok), mark(s.ovpn_udp_ok),
                 (Text("tls", style="yellow") if (s.tls_ok and not s.sstp_ok) else mark(s.sstp_ok)),
                 mark(s.l2tp_ok), mark(s.deep_ok), score_bar(s), f"{s.speed / 1e6:.0f}", str(s.sessions), key=s.ip)
         ips = [s.ip for s in rows]
@@ -1390,7 +1417,9 @@ class VPNGateApp(App):
         t.append(f"{flag(s.cc)}  {s.country}\n", style="bold")
         t.append(f"{s.ip}  ({s.host})\n", style="cyan")
         t.append(f"Score  ").append_text(score_bar(s)).append("\n\n")
-        t.append(f"OpenVPN   {s.proto.upper()}:{s.port}   ").append_text(mark(s.ovpn_ok)).append("\n")
+        t.append(f"OpenVPN TCP {s.port}   ").append_text(mark(s.ovpn_ok)).append("\n")
+        udp_label = s.ovpn_udp_port or (s.port if s.proto == "udp" else 1194)
+        t.append(f"OpenVPN UDP {udp_label}   ").append_text(mark(s.ovpn_udp_ok)).append(f"{f' {s.ovpn_udp_ms:.0f}ms' if s.ovpn_udp_ms is not None else ''}\n")
         t.append("SSTP      443   ").append_text(mark(s.sstp_ok)).append(f"  TLS {'ok' if s.tls_ok else '—'}"
                                                                            f"{f' {s.tls_ms:.0f}ms' if s.tls_ms else ''}\n")
         t.append("L2TP/IPsec 500  ").append_text(mark(s.l2tp_ok)).append(f"{f' {s.l2tp_ms:.0f}ms' if s.l2tp_ms else ''}\n\n")
