@@ -1,18 +1,19 @@
-# VPN Gate TUI — Go rewrite
+# VPN Gate TUI — native Go rewrite
 
-Native Go terminal application. The original Python implementation remains on `master` while this rewrite is validated.
+A native Go terminal application. The original Python version remains on `master` until the Go implementation has been validated and reviewed.
 
 ## Build
 
 Requires Go 1.23+.
 
 ```sh
-go test ./...
-go build -o vpngate-tui .
+go mod tidy
+go test -race ./...
+go build -trimpath -o vpngate-tui .
 ./vpngate-tui
 ```
 
-Windows: `go build -o vpngate-tui.exe .`
+Windows: `go build -trimpath -o vpngate-tui.exe .`
 
 ## Usage
 
@@ -23,21 +24,41 @@ Windows: `go build -o vpngate-tui.exe .`
 ./vpngate-tui --out ./profiles
 ```
 
-## Controls
+The proxy applies to mirror-directory and server-list HTTP downloads. Direct VPN endpoint probes are made from the local network and do not traverse the HTTP/SOCKS proxy.
 
-- `r`: discover mirrors and fetch VPN Gate CSV from all responding mirrors
-- `t`: test selected server; `T`: test all visible servers
-- `d`: run native repeated OpenVPN control-channel handshake checks (no OpenVPN CLI required)
-- `n`: filter by country name or ISO code; `/`: search IP/host/country
-- `s`: save selected original `.ovpn`; `f`: favorite
-- `↑/↓`: select; `Esc`: clear filters; `q`: quit
+## Keyboard controls
 
-## Evidence model
+- `r`: discover current mirror addresses from the VPN Gate directory and daily CSV/JSON feeds; fetch all discovered mirrors concurrently and merge duplicate IPs.
+- `t`: test the selected server; `T`: test all visible servers with bounded concurrency.
+- `u`: run three stability rounds on the selected server.
+- `d`: run native repeated OpenVPN TCP/UDP control-channel handshakes; no OpenVPN CLI dependency.
+- `c`: save the selected profile and open it with the operating system's default `.ovpn` application.
+- `a`: launch the best already-tested candidate using the system profile handler.
+- `n`: filter by country name or ISO code; `/`: search IP, hostname or country.
+- `p`: cycle protocol/favorite/blacklist filters; `f`: favorite; `x`: blacklist.
+- `1`–`5`: sort by score, ping, jitter, reported speed or country.
+- `s`: save selected original `.ovpn`; `e`: export current server data to CSV and JSON; `h`: show history location.
+- `↑/↓`: select; `Esc`: clear filters; `q`: quit.
 
-A dash means **not measured / unknown**, never a failed protocol. TCP OpenVPN is counted only after a valid OpenVPN hard-reset reply matching the random client session ID. UDP uses the same protocol-level validation over datagrams. A TCP connect or TLS handshake alone is not considered an OpenVPN/SSTP success. SSTP requires TLS plus a valid HTTP 200 response to the SSTP duplex request. L2TP is labeled as an IKE response check only; it does not prove IPsec authentication or an L2TP tunnel. ICMP loss is calculated only from ICMP echo replies; ICMP silence is not used to mark VPN protocols down.
+## Test evidence and ranking
 
-The ranking is an estimate, not a guarantee of Iranian DPI compatibility. Missing ICMP measurements are treated as unknown and do not create artificial packet loss or a latency penalty. Reported VPN Gate speed and session counts are server-provided metadata, not measurements made by this app. Deep Test checks repeated protocol handshakes without requiring an OpenVPN CLI. It does not authenticate credentials or prove a data-plane tunnel. Opening a saved profile uses the operating system file association for .ovpn; an installed VPN application is required to connect.
+A dash means **not measured / unknown**, never a failed protocol.
 
-## Scope of this first Go milestone
+- OpenVPN TCP is counted only after a valid hard-reset reply matching the random client session ID. A TCP connect alone is not success.
+- OpenVPN UDP uses the same protocol-level validation over datagrams, independently of the profile transport.
+- SSTP requires TLS plus an HTTP 200 response to the SSTP duplex request. TLS alone is not SSTP success.
+- L2TP column reports an IKEv1 response check only. It does not prove IPsec authentication or an L2TP tunnel.
+- ICMP loss, latency and jitter are calculated only from echo replies. If ICMP is filtered, those metrics remain unknown and do not penalize the score.
+- Deep Test repeats protocol handshakes; it does not authenticate credentials or prove a data-plane VPN tunnel. Actual connection requires a compatible VPN application installed and associated with `.ovpn`.
 
-Mirror discovery, VPN Gate CSV parsing, multi-mirror merge, country/search filters, independent protocol probes, score, profile saving and CLI deep-test diagnostics are implemented. SQLite history, CSV/JSON export, favorites persistence, proxy support for direct server probes, multi-round stability, and the richer Python action menu are not yet ported. They remain explicit follow-up work before replacing the Python release.
+The score uses confirmed protocol evidence (40%), measured latency (20%), jitter (15%), ICMP loss (15%), VPN Gate reported speed (5%) and reported session load (5%). Missing ICMP measurements are neutral. Advertised speed and sessions are server-provided metadata, not app measurements. This ranking is not a guarantee of Iranian DPI compatibility.
+
+## Local data
+
+Favorites and blacklist are persisted in `servers.json`; test history is appended to `history.jsonl`. Both are stored under the OS user config directory in `vpngate-tui-go`. CSV and JSON exports and saved profiles go to the selected output directory.
+
+## Current port status
+
+The Go branch now contains mirror discovery from multiple sources, CSV/JSON mirror parsing, multi-mirror fetching and deduplication, VPN Gate CSV import, country/search/protocol filters, TCP/UDP/SSTP/IKE/ICMP probes, evidence-based ranking, three-round stability, native protocol Deep Test, system-associated profile opening, favorites/blacklist persistence, JSONL history, and CSV/JSON export.
+
+The legacy Python release remains unchanged on `master`. The Go rewrite is built and tested separately before it replaces the published release.
