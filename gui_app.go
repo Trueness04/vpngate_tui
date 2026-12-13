@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
 	"sort"
 	"sync"
 	"time"
@@ -97,6 +98,7 @@ func (a *GUIApp) ToggleFavorite(ip string) error {
 	return fmt.Errorf("server not found: %s",ip)
 }
 func (a *GUIApp) SaveProfile(ip string) error {
+	if err := os.MkdirAll(a.opts.out, 0700); err != nil { return err }
 	a.mu.RLock();defer a.mu.RUnlock()
 	for _,s:=range a.servers{if s.IP==ip{return saveOVPN(s,a.opts.out)}}
 	return fmt.Errorf("server not found: %s",ip)
