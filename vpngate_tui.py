@@ -754,74 +754,135 @@ def write_cfg_files(s: Server):
     return tmp, cfgp, authp
 
 
+def deep_environment_error() -> Optional[str]:
+    """Return a local prerequisite error; these are not remote-server failures."""
+    if os.name == "nt":
+        try:
+            import ctypes
+            if not ctypes.windll.shell32.IsUserAnAdmin():
+                return "Local permission: restart VPN Gate TUI as Administrator (TUN adapter needs elevation)"
+        except Exception:
+            return "Cannot verify Windows administrator permission"
+    elif hasattr(os, "geteuid") and os.geteuid() != 0:
+        return "Local permission: run Deep Test with sudo/root (TUN adapter needs privileges)"
+    return None
+
+
 async def deep_test(s: Server, cfg: Config, speed=True):
+    """Establish a real OpenVPN tunnel. Local setup failures are N/A, not server failures."""
+    s.deep_ok, s.deep_s, s.deep_mbps = None, None, None
+    s.deep_msg = "starting"
     if not s.ovpn:
-        s.deep_ok, s.deep_msg = None, "SSTP-only, no ovpn"
+        s.deep_msg = "No OpenVPN profile (SSTP-only)"
         return
-    """Real OpenVPN connect (routes NOT pulled, so your traffic is untouched) + small speed test through the tunnel."""
+    local_error = deep_environment_error()
+    if local_error:
+        s.deep_msg = local_error
+        return
     base = openvpn_base()
     if not base:
-        s.deep_ok, s.deep_msg = None, "openvpn not installed"
+        s.deep_msg = "OpenVPN Community engine not found; OpenVPN Connect alone is not a compatible CLI engine"
         return
-    tmp, cfgp, authp = write_cfg_files(s)
+
+    tmp = cfgp = authp = None
+    proc = None
+    output = []
     routes = []
-    if speed:
-        try:
-            infos = await asyncio.get_running_loop().run_in_executor(None, lambda: socket.getaddrinfo("speed.cloudflare.com", 443, socket.AF_INET))
-            for ip in {i[4][0] for i in infos}:
-                routes += ["--route", ip, "255.255.255.255", "vpn_gateway"]
-        except Exception:
-            routes = []
-    args = ["--config", cfgp, "--auth-user-pass", authp, "--route-nopull", "--connect-timeout", "10",
-            "--connect-retry-max", "1", "--verb", "3", "--script-security", "0"] + routes
-    proc = await asyncio.create_subprocess_exec(*base, *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
-    t0 = time.perf_counter()
-    ok, msg = False, "timeout"
     try:
+        tmp, cfgp, authp = write_cfg_files(s)
+        if speed:
+            try:
+                infos = await asyncio.get_running_loop().run_in_executor(
+                    None, lambda: socket.getaddrinfo("speed.cloudflare.com", 443, socket.AF_INET)
+                )
+                for ip in {i[4][0] for i in infos}:
+                    routes += ["--route", ip, "255.255.255.255", "vpn_gateway"]
+            except Exception:
+                pass
+
+        args = ["--config", cfgp, "--auth-user-pass", authp, "--route-nopull",
+                "--connect-timeout", "10", "--connect-retry-max", "1",
+                "--verb", "4", "--script-security", "0"] + routes
+        t0 = time.perf_counter()
+        proc = await asyncio.create_subprocess_exec(
+            *base, *args, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        )
+        ok = False
+        msg = "Tunnel handshake timed out"
         while time.perf_counter() - t0 < cfg.deep_timeout:
             try:
                 line = await asyncio.wait_for(proc.stdout.readline(), 1.0)
             except asyncio.TimeoutError:
+                if proc.returncode is not None:
+                    break
                 continue
             if not line:
-                msg = "openvpn exited"
                 break
             txt = line.decode(errors="replace").strip()
+            if txt:
+                output.append(txt)
+                output = output[-12:]
             if "Initialization Sequence Completed" in txt:
-                ok = True
+                ok, msg = True, "connected"
                 break
-            if any(k in txt for k in ("AUTH_FAILED", "password is required", "Permission denied", "Operation not permitted", "TLS Error", "Cannot ioctl")):
-                msg = txt[-90:]
-                if "password is required" in txt:
-                    msg = "needs root: run with sudo or `sudo -v` first"
+            upper = txt.upper()
+            if any(k in upper for k in ("AUTH_FAILED", "TLS ERROR", "OPTIONS ERROR",
+                                        "UNRESOLVABLE", "CONNECTION REFUSED",
+                                        "NETWORK IS UNREACHABLE", "NO ROUTE TO HOST")):
+                msg = txt[-180:]
                 break
-        s.deep_ok = ok
-        s.deep_s = time.perf_counter() - t0 if ok else None
-        s.deep_msg = "connected" if ok else msg
-        s.deep_mbps = None
-        if ok and routes:
-            await asyncio.sleep(1)
-            try:
-                async with httpx.AsyncClient(trust_env=False, timeout=12) as c:
-                    t1, n = time.perf_counter(), 0
-                    async with c.stream("GET", "https://speed.cloudflare.com/__down?bytes=3000000") as r:
-                        async for chunk in r.aiter_bytes():
-                            n += len(chunk)
-                    dt = max(time.perf_counter() - t1, 1e-3)
-                    s.deep_mbps = n * 8 / dt / 1e6
-            except Exception:
-                pass
+
+        if ok:
+            s.deep_ok = True
+            s.deep_s = time.perf_counter() - t0
+            s.deep_msg = "Connected: real OpenVPN tunnel established"
+            if speed and routes:
+                await asyncio.sleep(1)
+                try:
+                    async with httpx.AsyncClient(trust_env=False, timeout=12) as c:
+                        t1, n = time.perf_counter(), 0
+                        async with c.stream("GET", "https://speed.cloudflare.com/__down?bytes=3000000") as r:
+                            r.raise_for_status()
+                            async for chunk in r.aiter_bytes():
+                                n += len(chunk)
+                        dt = max(time.perf_counter() - t1, 1e-3)
+                        s.deep_mbps = n * 8 / dt / 1e6
+                except Exception as exc:
+                    s.deep_msg += f"; tunnel OK, speed test unavailable: {type(exc).__name__}"
+        else:
+            tail = " | ".join(output[-4:])
+            text = (tail or msg)[-320:]
+            # Device/driver/elevation errors are local environment failures, not dead VPN servers.
+            local_markers = ("ACCESS IS DENIED", "OPERATION NOT PERMITTED", "CANNOT OPEN TUN",
+                             "TUN/TAP", "ADAPTER", "IOCTL", "PRIVILEGE", "SERVICE")
+            if any(k in text.upper() for k in local_markers):
+                s.deep_ok = None
+                s.deep_msg = "Local OpenVPN/TUN setup error: " + text
+            else:
+                s.deep_ok = False
+                s.deep_msg = text or msg
+    except (OSError, asyncio.SubprocessError) as exc:
+        s.deep_ok = None
+        s.deep_msg = f"Local OpenVPN launch error: {type(exc).__name__}: {str(exc)[:180]}"
+    except Exception as exc:
+        s.deep_ok = None
+        s.deep_msg = f"Local test error: {type(exc).__name__}: {str(exc)[:180]}"
     finally:
-        try:
-            proc.terminate()
-            await asyncio.wait_for(proc.wait(), 5)
-        except Exception:
+        if proc is not None and proc.returncode is None:
             try:
-                proc.kill()
+                proc.terminate()
+                await asyncio.wait_for(proc.wait(), 5)
             except Exception:
-                pass
-        shutil.rmtree(tmp, ignore_errors=True)
-    compute_score(s)
+                try:
+                    proc.kill()
+                    await proc.wait()
+                except Exception:
+                    pass
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
+        compute_score(s)
 
 
 # ───────────────────────────── mirrors & fetching ─────────────────────────────
@@ -1639,9 +1700,11 @@ class VPNGateApp(App):
             await deep_test(s, self.cfg)
             self.dirty = True
         self.progress(0, 0)
-        ok = sum(1 for s in targets if s.deep_ok)
-        self.set_status(f"Deep test finished: {ok}/{len(targets)} connected")
-        self.notify(f"Deep: {ok}/{len(targets)} connected", timeout=5)
+        ok = sum(1 for s in targets if s.deep_ok is True)
+        failed = sum(1 for s in targets if s.deep_ok is False)
+        na = len(targets) - ok - failed
+        self.set_status(f"Deep test: {ok} connected · {failed} server failures · {na} local/unsupported")
+        self.notify(f"Deep: {ok} connected · {failed} failed · {na} N/A (local setup)", timeout=8)
 
     def action_auto_best(self):
         self.run_worker(self._auto_best(), group="test", exclusive=True)
