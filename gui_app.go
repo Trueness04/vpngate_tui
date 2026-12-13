@@ -72,7 +72,7 @@ func (a *GUIApp) GetDashboard() Dashboard {
 }
 func (a *GUIApp) setStatus(s string) { a.mu.Lock();a.status=s;a.mu.Unlock();if a.ctx!=nil{runtime.EventsEmit(a.ctx,"dashboard:changed")} }
 func (a *GUIApp) Refresh() error {
-	a.mu.Lock();if a.busy{a.mu.Unlock();return fmt.Errorf("another operation is already running")};a.busy=true;a.status="Discovering mirrors and fetching server lists…";a.mu.Unlock()
+	a.mu.Lock();if a.busy{a.mu.Unlock();return fmt.Errorf("another operation is already running")};a.busy=true;a.completed=0;a.total=0;a.status="Discovering mirrors and fetching server lists…";a.mu.Unlock()
 	if a.ctx!=nil{runtime.EventsEmit(a.ctx,"dashboard:changed")}
 	ctx,cancel:=context.WithTimeout(context.Background(),90*time.Second);defer cancel()
 	servers,mirrors,answered,err:=fetchServers(ctx,a.opts,func(s string){a.setStatus(s)})
