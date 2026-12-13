@@ -379,7 +379,7 @@ async def ovpn_udp_probe(ip: str, port: int, timeout: float):
 
 
 async def probe_openvpn_udp(s: Server, cfg: Config):
-    """Try UDP on the advertised port and standard OpenVPN UDP/1194."""
+    """Probe UDP independently of the profile transport; never infer UDP from a TCP port-open check."""
     for port in dict.fromkeys([s.port, 1194]):
         vals = await asyncio.gather(*(ovpn_udp_probe(s.ip, port, cfg.timeout)
                                      for _ in range(min(3, cfg.samples))))
