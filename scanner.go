@@ -125,9 +125,9 @@ func ikeInit()[]byte{
 	cookie:=make([]byte,8);_,_=rand.Read(cookie)
 	attr:=func(t,v uint16)[]byte{b:=make([]byte,4);binary.BigEndian.PutUint16(b,0x8000|t);binary.BigEndian.PutUint16(b[2:],v);return b}
 	transform:=func(num byte,last bool,enc uint16)[]byte{
-		attrs:=append(attr(1,enc),attr(2,2)...)
+		attrs:=attr(1,enc)
 		if enc==7{attrs=append(attrs,attr(14,128)...)}
-		attrs=append(attrs,attr(3,1)...);attrs=append(attrs,attr(4,2)...);attrs=append(attrs,attr(11,1)...);attrs=append(attrs,attr(12,28800)...)
+		attrs=append(attrs,attr(2,2)...);attrs=append(attrs,attr(3,1)...);attrs=append(attrs,attr(4,2)...);attrs=append(attrs,attr(11,1)...);attrs=append(attrs,attr(12,28800)...)
 		b:=make([]byte,8);if last{b[0]=0}else{b[0]=3};binary.BigEndian.PutUint16(b[2:],uint16(8+len(attrs)));b[4]=num;b[5]=1;return append(b,attrs...)
 	}
 	transforms:=append(transform(1,false,7),transform(2,true,5)...)
@@ -180,7 +180,8 @@ func startOpenVPN(s Server,out string) error {
 	exe,e:=exec.LookPath("openvpn");if e!=nil{return fmt.Errorf("OpenVPN Community CLI not found in PATH")}
 	if e=saveOVPN(s,out);e!=nil{return e}
 	name:=strings.NewReplacer(":","_","/","_","\\","_").Replace(s.Country+"-"+s.IP)+".ovpn"
-	cmd:=exec.Command(exe,"--config",filepath.Join(out,name))
+	auth,e:=os.CreateTemp("","vpngate-auth-*.txt");if e!=nil{return e};defer os.Remove(auth.Name());_,_=auth.WriteString("vpn\\nvpn\\n");auth.Close()
+	cmd:=exec.Command(exe,"--config",filepath.Join(out,name),"--auth-user-pass",auth.Name())
 	if e=cmd.Start();e!=nil{return fmt.Errorf("cannot start OpenVPN: %w",e)}
 	return nil
 }
