@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/binary"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -55,4 +56,23 @@ func TestViewRendersDashboardAndUnknownState(t *testing.T) {
 	for _,want:=range []string{"VPN GATE","GO / NETWORK INTELLIGENCE","No servers loaded","r Refresh"} {
 		if !strings.Contains(got,want) { t.Fatalf("view missing %q",want) }
 	}
+}
+
+func TestProbeOpenVPNPortsFindsAlternateUDPPort(t *testing.T) {
+	pc,err:=net.ListenPacket("udp","127.0.0.1:0")
+	if err!=nil { t.Fatal(err) }
+	defer pc.Close()
+	port:=pc.LocalAddr().(*net.UDPAddr).Port
+	go func(){
+		buf:=make([]byte,128)
+		n,addr,e:=pc.ReadFrom(buf)
+		if e!=nil||n<13{return}
+		reply:=append([]byte{64},buf[1:9]...)
+		reply=append(reply,0,0,0,0)
+		_,_=pc.WriteTo(reply,addr)
+	}()
+	ctx,cancel:=context.WithTimeout(context.Background(),time.Second)
+	defer cancel()
+	ok,found:=probeOpenVPNPorts(ctx,"127.0.0.1",[]int{1,port,port},"udp",100*time.Millisecond)
+	if !ok||found!=port { t.Fatalf("expected discovered UDP port %d, got ok=%v port=%d",port,ok,found) }
 }
