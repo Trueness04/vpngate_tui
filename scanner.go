@@ -40,7 +40,7 @@ type Server struct {
 	Port, ReportedPing, ReportedScore, Speed, Sessions int
 	PingSamples []float64
 	OVPNTCP, OVPNUDP, SSTP, TLS, L2TP *bool
-	OVPNUDPPort int
+	OVPNTCPPort, OVPNUDPPort int
 	Deep *bool
 	DeepMessage string
 	Latency, Jitter, Loss *float64
@@ -164,11 +164,11 @@ func ovpnProbe(ctx context.Context,ip string,port int,proto string,timeout time.
 func ping(ctx context.Context,ip string,timeout time.Duration)(float64,bool){args:=[]string{"-n","-c","1","-W",strconv.Itoa(max(1,int(timeout.Seconds()))),ip};if isWindows(){args=[]string{"-n","1","-w",strconv.Itoa(int(timeout.Milliseconds())),ip}};cmd:=exec.CommandContext(ctx,"ping",args...);b,e:=cmd.CombinedOutput();if e!=nil{return 0,false};re:=regexp.MustCompile(`time[=<]\s*([0-9.]+)\s*ms`);m:=re.FindSubmatch(b);if len(m)>1{v,_:=strconv.ParseFloat(string(m[1]),64);return v,true};return 0,false}
 func isWindows()bool{return os.PathSeparator=='\\'}
 func testServer(ctx context.Context,s *Server,timeout time.Duration){
-	s.PingSamples=nil;s.Latency=nil;s.Jitter=nil;s.Loss=nil;s.OVPNTCP=nil;s.OVPNUDP=nil;s.OVPNUDPPort=0;s.SSTP=nil;s.TLS=nil;s.L2TP=nil;s.Deep=nil;s.DeepMessage="";s.Tested=false
+	s.PingSamples=nil;s.Latency=nil;s.Jitter=nil;s.Loss=nil;s.OVPNTCP=nil;s.OVPNUDP=nil;s.OVPNTCPPort=0;s.OVPNUDPPort=0;s.SSTP=nil;s.TLS=nil;s.L2TP=nil;s.Deep=nil;s.DeepMessage="";s.Tested=false
 	var mu sync.Mutex;var wg sync.WaitGroup
 	for i:=0;i<3;i++{wg.Add(1);go func(){defer wg.Done();if ms,ok:=ping(ctx,s.IP,timeout);ok{mu.Lock();s.PingSamples=append(s.PingSamples,ms);mu.Unlock()}}()}
-	wg.Add(1);go func(){defer wg.Done();ok,_:=ovpnProbe(ctx,s.IP,s.Port,"tcp",timeout);s.OVPNTCP=boolp(ok)}()
-	wg.Add(1);go func(){defer wg.Done();ports:=[]int{s.Port,1194};for _,p:=range ports{ok,ms:=ovpnProbe(ctx,s.IP,p,"udp",timeout);if ok{s.OVPNUDP=boolp(true);s.OVPNUDPPort=p;_ = ms;return}};s.OVPNUDP=boolp(false)}()
+	wg.Add(1);go func(){defer wg.Done();ok,port:=probeOpenVPNPorts(ctx,s.IP,[]int{s.Port,443,1194,1195,1197,1294,8080,8443}, "tcp",timeout);s.OVPNTCP=boolp(ok);s.OVPNTCPPort=port}()
+	wg.Add(1);go func(){defer wg.Done();ok,port:=probeOpenVPNPorts(ctx,s.IP,[]int{s.Port,1194,443,1195,1197,1294,8080,8443,53}, "udp",timeout);s.OVPNUDP=boolp(ok);s.OVPNUDPPort=port}()
 	wg.Add(1);go func(){defer wg.Done();conn,e:=tls.DialWithDialer(&net.Dialer{Timeout:timeout}, "tcp",net.JoinHostPort(s.IP,"443"),&tls.Config{InsecureSkipVerify:true,MinVersion:tls.VersionTLS10});if e!=nil{s.TLS=boolp(false);s.SSTP=boolp(false);return};defer conn.Close();s.TLS=boolp(true);conn.SetDeadline(time.Now().Add(timeout));fmt.Fprintf(conn,"SSTP_DUPLEX_POST %s HTTP/1.1\r\nHost: %s\r\nContent-Length: 18446744073709551615\r\nSSTPCORRELATIONID: {00000000-0000-0000-0000-000000000000}\r\n\r\n",sstpPath,s.Host);buf:=make([]byte,256);n,_:=conn.Read(buf);s.SSTP=boolp(bytes.HasPrefix(buf[:n],[]byte("HTTP/1.1 200")))}()
 	wg.Add(1);go func(){defer wg.Done();packet:=ikeInit();b,_,e:=udpExchange(ctx,s.IP,500,packet,timeout);s.L2TP=boolp(e==nil&&len(b)>=8&&bytes.Equal(b[:8],packet[:8]))}()
 	wg.Wait();s.Tested=true
@@ -225,3 +225,12 @@ func stabilityTest(ctx context.Context,s *Server,timeout time.Duration) {
 }
 
 func uniquePorts(in []int) []int { seen:=map[int]bool{};out:=make([]int,0,len(in));for _,p:=range in{if p>0&&p<65536&&!seen[p]{seen[p]=true;out=append(out,p)}};return out }
+
+func probeOpenVPNPorts(ctx context.Context, ip string, ports []int, proto string, timeout time.Duration) (bool,int) {
+	for _,port:=range uniquePorts(ports) {
+		if ctx.Err()!=nil { return false,0 }
+		ok,_:=ovpnProbe(ctx,ip,port,proto,timeout)
+		if ok { return true,port }
+	}
+	return false,0
+}
