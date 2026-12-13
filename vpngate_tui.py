@@ -1204,7 +1204,6 @@ class VPNGateApp(App):
                          ("Loss", 5), ("OVPN", 4), ("SSTP", 4), ("L2TP", 4), ("Deep", 4), ("Score", 14), ("Mbps", 6), ("Sess", 5)]:
             t.add_column(label, width=w)
         self.set_interval(0.4, self._tick)
-        self._load_cache()
         self.action_refresh()
         t.focus()
 
@@ -1271,16 +1270,6 @@ class VPNGateApp(App):
         ok = live_ok + snapshot_ok
         self.mirror_stats = (ok, len(mirrors) + snapshot_total)
         self.set_status(f"Merged {len(rows)} unique servers from {ok}/{len(mirrors) + snapshot_total} sources", True)
-        if not rows and CACHE_FILE.exists():
-            try:
-                cached_rows = json.loads(CACHE_FILE.read_text(encoding="utf-8")).get("rows", [])
-                cached_rows = [row for row in cached_rows if row.get("IP")]
-                if cached_rows:
-                    rows = cached_rows
-                    self.set_status(f"Live sources unavailable - loaded {len(rows)} cached servers", True)
-                    self.notify("Using cached server list; refresh later for live data", severity="warning", timeout=8)
-            except Exception as exc:
-                FETCH_ERRORS.append(f"cache: {type(exc).__name__}")
         if not rows:
             self.set_status("No VPN Gate CSV source answered - loading fallback SSTP list…", True)
             rows = await fetch_sstp_fallback(self.cfg, self.set_status)
