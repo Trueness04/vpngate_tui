@@ -138,51 +138,28 @@ func ikeInit()[]byte{
 func score(s *Server)float64{if !s.Tested{return 0};proto:=0.0;if truth(s.Deep)||truth(s.OVPNTCP)||truth(s.OVPNUDP){proto=100}else if truth(s.SSTP){proto=80};if proto==0{return 0};lat,jit,loss:=100.0,100.0,100.0;if s.Latency!=nil{lat=math.Max(0,100-math.Max(0,(*s.Latency-100)*.2))};if s.Jitter!=nil{jit=math.Max(0,100-*s.Jitter*2)};if s.Loss!=nil{loss=math.Max(0,100-*s.Loss)};speed:=math.Min(100,float64(s.Speed)/1e6*1.5);load:=math.Max(0,100-float64(s.Sessions)/3);return .4*proto+.2*lat+.15*jit+.15*loss+.05*speed+.05*load}
 func truth(p *bool)bool{return p!=nil&&*p}
 func saveOVPN(s Server,out string)error{name:=strings.NewReplacer(":","_","/","_","\\","_").Replace(s.Country+"-"+s.IP)+".ovpn";return os.WriteFile(filepath.Join(out,name),[]byte(s.Config),0600)}
-func deepTest(ctx context.Context, s *Server, timeout time.Duration) {
-	exe, err := exec.LookPath("openvpn")
-	if err != nil { s.Deep=nil; s.DeepMessage="OpenVPN Community CLI not found; OpenVPN Connect is not a CLI engine"; return }
-	f, err := os.CreateTemp("", "vpngate-*.ovpn")
-	if err != nil { s.Deep=nil; s.DeepMessage="Local temp-file error: "+err.Error(); return }
-	defer os.Remove(f.Name())
-	auth,authErr:=os.CreateTemp("","vpngate-auth-*.txt")
-	if authErr!=nil{f.Close();s.Deep=nil;s.DeepMessage="Local auth-file error: "+authErr.Error();return}
-	defer os.Remove(auth.Name())
-	_,_=auth.WriteString("vpn\nvpn\n");auth.Close()
-	if _,err=f.WriteString(s.Config);err!=nil{f.Close();s.Deep=nil;s.DeepMessage="Cannot write temporary profile: "+err.Error();return}
-	f.Close()
-	runCtx,cancel:=context.WithTimeout(ctx,timeout);defer cancel()
-	cmd:=exec.CommandContext(runCtx,exe,"--config",f.Name(),"--auth-user-pass",auth.Name(),"--route-nopull","--connect-timeout","10","--connect-retry-max","1","--verb","4")
-	stdout,err:=cmd.StdoutPipe();if err!=nil{s.Deep=nil;s.DeepMessage="Local OpenVPN pipe error: "+err.Error();return}
-	var stderr strings.Builder;cmd.Stderr=&stderr
-	if err=cmd.Start();err!=nil{s.Deep=nil;s.DeepMessage="Cannot launch OpenVPN CLI: "+err.Error();return}
-	lines:=make(chan string,128)
-	go func(){sc:=bufio.NewScanner(stdout);sc.Buffer(make([]byte,4096),1<<20);for sc.Scan(){select{case lines<-sc.Text():default:}};close(lines)}()
-	var tail []string;connected,localFailure:=false,false
-	timer:=time.NewTimer(timeout);defer timer.Stop()
-loop:
-	for{select{
-	case line,ok:=<-lines:
-		if !ok{break loop};tail=append(tail,line);if len(tail)>10{tail=tail[len(tail)-10:]}
-		up:=strings.ToUpper(line);if strings.Contains(line,"Initialization Sequence Completed"){connected=true;break loop}
-		for _,marker:=range []string{"TUNSETIFF","ACCESS IS DENIED","OPERATION NOT PERMITTED","PRIVILEGE","ADAPTER","CANNOT OPEN TUN","CREATEFILE FAILED"}{if strings.Contains(up,marker){localFailure=true}}
-	case <-timer.C:break loop
-	case <-runCtx.Done():break loop
-	}}
-	if cmd.Process!=nil{_ = cmd.Process.Kill()};_ = cmd.Wait()
-	out:=strings.Join(tail," | ");if stderr.Len()>0{out+=" | "+lastLines(stderr.String(),4)}
-	if connected{s.Deep=boolp(true);s.DeepMessage="Connected: OpenVPN reported Initialization Sequence Completed";return}
-	if localFailure||strings.Contains(strings.ToLower(out),"permission")||strings.Contains(strings.ToLower(out),"tun/tap"){s.Deep=nil;s.DeepMessage="Local TUN/driver/permission failure: "+lastLines(out,5);return}
-	s.Deep=boolp(false);if out==""{out="No OpenVPN initialization before timeout or remote handshake failure"};s.DeepMessage=lastLines(out,5)
+func deepTest(ctx context.Context,s *Server,timeout time.Duration) {
+	s.Deep=nil;s.DeepMessage="running native OpenVPN protocol handshake checks"
+	ports:=[]int{s.Port,1194};if s.Port==1194{ports=[]int{1194}}
+	type result struct{proto string;port int;ok bool}
+	results:=make(chan result,10);var wg sync.WaitGroup
+	for _,proto:=range []string{"tcp","udp"}{for _,port:=range ports{for n:=0;n<3;n++{wg.Add(1);go func(proto string,port int){defer wg.Done();ok,_:=ovpnProbe(ctx,s.IP,port,proto,timeout);results<-result{proto,port,ok}}(proto,port)}}}
+	go func(){wg.Wait();close(results)}()
+	tcpOK,udpOK,total:=0,0,0
+	for r:=range results{total++;if r.ok{if r.proto=="tcp"{tcpOK++}else{udpOK++}}}
+	if tcpOK+udpOK>=3{s.Deep=boolp(true);s.DeepMessage=fmt.Sprintf("OpenVPN control-channel handshake confirmed: TCP %d/6, UDP %d/6 (not an authenticated tunnel)",tcpOK,udpOK)}else{s.Deep=boolp(false);s.DeepMessage=fmt.Sprintf("No reliable OpenVPN handshake: TCP %d/6, UDP %d/6",tcpOK,udpOK)}
+	if ctx.Err()!=nil{s.Deep=nil;s.DeepMessage="Deep test cancelled or timed out"}
+	s.Score=score(s)
 }
 func lastLines(s string,n int)string{a:=strings.Split(strings.TrimSpace(s),"\n");if len(a)>n{a=a[len(a)-n:]};return strings.Join(a," | ")}
 
 func startOpenVPN(s Server,out string) error {
-	exe,e:=exec.LookPath("openvpn");if e!=nil{return fmt.Errorf("OpenVPN Community CLI not found in PATH")}
-	if e=saveOVPN(s,out);e!=nil{return e}
+	if e:=saveOVPN(s,out);e!=nil{return e}
 	name:=strings.NewReplacer(":","_","/","_","\\","_").Replace(s.Country+"-"+s.IP)+".ovpn"
-	auth,e:=os.CreateTemp("","vpngate-auth-*.txt");if e!=nil{return e};defer os.Remove(auth.Name());_,_=auth.WriteString("vpn\\nvpn\\n");auth.Close()
-	cmd:=exec.Command(exe,"--config",filepath.Join(out,name),"--auth-user-pass",auth.Name())
-	if e=cmd.Start();e!=nil{return fmt.Errorf("cannot start OpenVPN: %w",e)}
+	path:=filepath.Join(out,name)
+	var cmd *exec.Cmd
+	if isWindows(){cmd=exec.Command("cmd","/c","start","",path)}else if _,e:=exec.LookPath("open");e==nil{cmd=exec.Command("open",path)}else{cmd=exec.Command("xdg-open",path)}
+	if e:=cmd.Start();e!=nil{return fmt.Errorf("cannot open profile in the system VPN app: %w",e)}
 	return nil
 }
 func stabilityTest(ctx context.Context,s *Server,timeout time.Duration) {
