@@ -32,6 +32,7 @@ func(m model)Update(msg tea.Msg)(tea.Model,tea.Cmd){
 	case tea.WindowSizeMsg:m.width=x.Width;m.height=x.Height
 	case refreshedMsg:m.busy=false;m.mirrors=x.mirrors;m.answered=x.answered;if x.err!=nil{m.status="Fetch failed: "+x.err.Error()}else{m.servers=x.servers;m.selected=0;m.status=fmt.Sprintf("Fetched %d unique servers from %d/%d responding mirrors",len(x.servers),x.answered,x.mirrors)}
 	case testedMsg:m.servers[x.index]=x.server;m.busy=false;m.status=fmt.Sprintf("Test complete: %s · score %.0f/100",x.server.IP,x.server.Score)
+	case batchTestMsg:m.servers=x.servers;m.busy=false;tested:=0;for _,s:=range m.servers{if s.Tested{tested++}};m.status=fmt.Sprintf("Batch finished: %d servers tested",tested)
 	case deepMsg:m.servers[x.index]=x.server;m.busy=false;m.status=fmt.Sprintf("Deep test %s: %s",x.server.IP,x.server.DeepMessage)
 	case tea.KeyMsg:
 		k:=x.String()
