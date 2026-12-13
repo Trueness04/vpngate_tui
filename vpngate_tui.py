@@ -850,44 +850,35 @@ async def fetch_sstp_fallback(cfg: Config, status: Callable[[str], None]) -> lis
 
 
 async def fetch_all(cfg: Config, mirrors: list[str], status: Callable[[str], None]):
-    rows: dict[str, dict] = {}
-    ok_mirrors = 0
-    async with httpx.AsyncClient(proxy=cfg.proxy, timeout=httpx.Timeout(40, connect=10), follow_redirects=True, headers=UA) as c:
+    """Query every discovered mirror concurrently and merge all successful CSVs."""
+    if not mirrors:
+        return [], 0
+    async with httpx.AsyncClient(proxy=cfg.proxy, timeout=httpx.Timeout(16, connect=7),
+                                 follow_redirects=True, headers=UA) as c:
         async def one(base):
+            host = base.split("//", 1)[-1].rstrip("/")
             try:
                 r = await c.get(base + "api/iphone/")
                 r.raise_for_status()
-            except Exception as e:
-                FETCH_ERRORS.append(f"{base.split('//')[1].rstrip('/')}: {type(e).__name__}")
-                raise
-            rows_ = parse_api(r.text)
-            if not rows_:
-                FETCH_ERRORS.append(f"{base.split('//')[1].rstrip('/')}: HTTP {r.status_code}, empty/invalid list")
-            return rows_
-        pending = {asyncio.create_task(one(m)) for m in mirrors}
-        total, done_n, deadline = len(pending), 0, None
-        while pending:
-            tmo = None if deadline is None else max(0.0, deadline - time.time())
-            done, pending = await asyncio.wait(pending, timeout=tmo, return_when=asyncio.FIRST_COMPLETED)
-            for d in done:
-                done_n += 1
-                try:
-                    got = d.result()
-                except Exception:
-                    got = []
-                if got:
-                    ok_mirrors += 1
-                    deadline = deadline or time.time() + 10  # grace period for the other mirrors
-                    for r in got:
-                        old = rows.get(r.get("IP"))
-                        if not old or _int(r.get("Score")) > _int(old.get("Score")):
-                            rows[r.get("IP", "")] = r
-            status(f"Fetching servers… {done_n}/{total} mirrors answered, {ok_mirrors} OK, {len(rows)} servers")
-            if deadline is not None and time.time() >= deadline:
-                break
-        for p in pending:
-            p.cancel()
-    return list(rows.values()), ok_mirrors
+                rows = parse_api(r.text)
+                if not rows:
+                    raise ValueError("empty/invalid API response")
+                return base, rows, None
+            except Exception as exc:
+                return base, [], f"{host}: {type(exc).__name__}"
+        results = await asyncio.gather(*(one(m) for m in mirrors))
+    merged, ok = {}, 0
+    for base, rows, error in results:
+        if error:
+            FETCH_ERRORS.append(error)
+            continue
+        ok += 1
+        for row in rows:
+            ip = row.get("IP", "")
+            if ip and (ip not in merged or _int(row.get("Score")) > _int(merged[ip].get("Score"))):
+                merged[ip] = row
+        status(f"Daily mirrors: {ok}/{len(mirrors)} answered · {len(merged)} unique servers")
+    return list(merged.values()), ok
 
 
 
@@ -987,16 +978,16 @@ async def fetch_snapshot_fallback(cfg: Config, status: Callable[[str], None]) ->
             except Exception as e:
                 return host, [], f"{host}: {type(e).__name__}"
         results = await asyncio.gather(*(fetch(u) for u in urls))
-    merged, ok = {}, set()
+    merged, ok = {}, 0
     for host, rows, err in results:
         if err: FETCH_ERRORS.append(err); continue
-        ok.add(host)
+        ok += 1
         for row in rows:
             ip = row.get("IP")
             if ip and (ip not in merged or _int(row.get("Score")) > _int(merged[ip].get("Score"))):
                 merged[ip] = row
-    status(f"HTTPS mirrors {len(ok)}/{len(urls)} OK · {len(merged)} unique servers · {idx['fetched_at']}")
-    return list(merged.values()), len(ok), len(urls)
+    status(f"HTTPS mirrors {{ok}/{len(urls)} OK · {len(merged)} unique servers · {idx['fetched_at']}")
+    return list(merged.values()), ok, len(urls)
 
 
 # ───────────────────────────── persistence ─────────────────────────────
