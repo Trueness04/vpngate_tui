@@ -45,6 +45,7 @@ type Server struct {
 	Score float64
 	Tested bool
 	Favorite bool
+	Blacklisted bool
 }
 func boolp(v bool)*bool{return &v}
 func fp(v float64)*float64{return &v}
@@ -157,3 +158,18 @@ loop:
 	s.Deep=boolp(false);if out==""{out="No OpenVPN initialization before timeout or remote handshake failure"};s.DeepMessage=lastLines(out,5)
 }
 func lastLines(s string,n int)string{a:=strings.Split(strings.TrimSpace(s),"\n");if len(a)>n{a=a[len(a)-n:]};return strings.Join(a," | ")}
+
+func startOpenVPN(s Server,out string) error {
+	exe,e:=exec.LookPath("openvpn");if e!=nil{return fmt.Errorf("OpenVPN Community CLI not found in PATH")}
+	if e=saveOVPN(s,out);e!=nil{return e}
+	name:=strings.NewReplacer(":","_","/","_","\\","_").Replace(s.Country+"-"+s.IP)+".ovpn"
+	cmd:=exec.Command(exe,"--config",filepath.Join(out,name))
+	if e=cmd.Start();e!=nil{return fmt.Errorf("cannot start OpenVPN: %w",e)}
+	return nil
+}
+func stabilityTest(ctx context.Context,s *Server,timeout time.Duration) {
+	var lats []float64
+	for i:=0;i<3;i++ { testServer(ctx,s,timeout);if s.Latency!=nil{lats=append(lats,*s.Latency)} }
+	if len(lats)>1 { avg:=0.0;for _,v:=range lats{avg+=v};avg/=float64(len(lats));variance:=0.0;for _,v:=range lats{variance+=(v-avg)*(v-avg)};s.Jitter=fp(math.Sqrt(variance/float64(len(lats)))) }
+	s.Score=score(s)
+}
