@@ -125,6 +125,8 @@ class Server:
     port: int = 443
     # test results
     samples: list = field(default_factory=list)
+    ping_samples: list = field(default_factory=list)
+    ovpn_samples: list = field(default_factory=list)
     ovpn_ok: Optional[bool] = None
     ovpn_tcp_ok: Optional[bool] = None
     ovpn_udp_ok: Optional[bool] = None
@@ -166,7 +168,7 @@ class Server:
     # derived stats
     @property
     def ok_samples(self):
-        return [x for x in self.samples if x is not None]
+        return [x for x in self.ping_samples if x is not None]
 
     @property
     def lat(self):
@@ -180,7 +182,10 @@ class Server:
 
     @property
     def loss(self):
-        return 100.0 * (1 - len(self.ok_samples) / len(self.samples)) if self.samples else 100.0
+        # No ICMP replies cannot distinguish packet loss from ICMP filtering.
+        if not self.ping_samples or not self.ok_samples:
+            return None
+        return 100.0 * (1 - len(self.ok_samples) / len(self.ping_samples))
 
     @property
     def sstp_host(self):
@@ -255,7 +260,7 @@ def compute_score(s: Server) -> float:
     lat = s.lat
     latency_s = max(0.0, 100.0 - max(0.0, (lat - 100.0) * 0.20)) if lat is not None else 0.0
     jitter_s = max(0.0, 100.0 - s.jitter * 2.0) if s.ok_samples else 0.0
-    loss_s = max(0.0, 100.0 * (1.0 - s.loss / 100.0)) if s.samples else 0.0
+    loss_s = max(0.0, 100.0 * (1.0 - s.loss / 100.0)) if s.loss is not None else 100.0
     reported_speed_s = min(100.0, max(0.0, s.speed / 1e6 * 1.5))
     load_s = max(0.0, 100.0 - s.sessions / 3.0)
     final = (0.40 * protocol_s + 0.20 * latency_s + 0.15 * jitter_s +
@@ -451,13 +456,34 @@ async def l2tp_probe(ip, timeout):
     return ok, (rtt if ok else None)
 
 
+async def icmp_sample(ip: str, timeout: float):
+    """One ICMP echo probe. No reply is N/A when ICMP may be filtered."""
+    wait_ms = max(250, int(timeout * 1000))
+    cmd = (["ping", "-n", "1", "-w", str(wait_ms), ip] if os.name == "nt"
+           else ["ping", "-n", "-c", "1", "-W", str(max(1, int(timeout))), ip])
+    started = time.perf_counter()
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL
+        )
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout + 1.5)
+        if proc.returncode != 0:
+            return None
+        output = out.decode(errors="replace")
+        m = re.search(r"time[=<]\\s*(\\d+(?:[.,]\\d+)?)\\s*ms", output, re.I)
+        return float(m.group(1).replace(",", ".")) if m else (time.perf_counter() - started) * 1000
+    except Exception:
+        return None
+
+
 async def quick_test_one(s: Server, cfg: Config):
-    s.samples, hs_any = [], False
+    s.ping_samples, s.ovpn_samples, hs_any = [], [], False
     tcp_results = await asyncio.gather(*(ovpn_sample(s, cfg.timeout, "tcp", s.port) for _ in range(min(3, cfg.samples))))
     s.ovpn_tcp_ok = any(ok for _ms, ok in tcp_results)
-    for i in range(cfg.samples):
+    for _ in range(cfg.samples):
+        s.ping_samples.append(await icmp_sample(s.ip, cfg.timeout))
         ms, ok = await ovpn_sample(s, cfg.timeout)
-        s.samples.append(ms)
+        s.ovpn_samples.append(ms)
         hs_any = hs_any or ok
         await asyncio.sleep(0.05)
     s.ovpn_ok = hs_any
@@ -471,13 +497,9 @@ async def quick_test_one(s: Server, cfg: Config):
 
 
 async def stability_round(s: Server, cfg: Config):
-    vals = []
-    for _ in range(cfg.samples):
-        ms, _ok = await ovpn_sample(s, cfg.timeout)
-        if ms is not None:
-            vals.append(ms)
-        await asyncio.sleep(0.05)
-    s.samples.extend(vals + [None] * (cfg.samples - len(vals)))
+    probes = await asyncio.gather(*(icmp_sample(s.ip, cfg.timeout) for _ in range(cfg.samples)))
+    s.ping_samples.extend(probes)
+    vals = [v for v in probes if v is not None]
     s.round_avgs.append(statistics.fmean(vals) if vals else None)
     compute_score(s)
 
@@ -1391,7 +1413,7 @@ class VPNGateApp(App):
             t.add_row(
                 Text("★", style="yellow") if s.ip in self.fav else "", str(i), f"{flag(s.cc)} {s.country}"[:24], s.ip, s.proto.upper(), str(s.port),
                 fmt_ms(s.lat), fmt_ms(s.jitter) if s.ok_samples else Text("—", style="dim"),
-                Text(f"{s.loss:.0f}%", style="green" if s.loss == 0 else "yellow" if s.loss < 40 else "red") if s.tested else Text("·", style="dim"),
+                Text(f"{s.loss:.0f}%" if s.loss is not None else "N/A", style="green" if s.loss == 0 else "yellow" if s.loss is not None and s.loss < 40 else "red" if s.loss is not None else "dim") if s.tested else Text("·", style="dim"),
                 mark(s.ovpn_tcp_ok), mark(s.ovpn_udp_ok),
                 (Text("tls", style="yellow") if (s.tls_ok and not s.sstp_ok) else mark(s.sstp_ok)),
                 mark(s.l2tp_ok), mark(s.deep_ok), score_bar(s), f"{s.speed / 1e6:.0f}", str(s.sessions), key=s.ip)
@@ -1430,7 +1452,7 @@ class VPNGateApp(App):
         t.append("L2TP/IPsec 500  ").append_text(mark(s.l2tp_ok)).append(f"{f' {s.l2tp_ms:.0f}ms' if s.l2tp_ms else ''}\n\n")
         if s.tested:
             t.append(f"Latency   {s.lat:.0f} ms\n" if s.lat is not None else "Latency   —\n")
-            t.append(f"Jitter    {s.jitter:.1f} ms\nLoss      {s.loss:.0f}%  ({len(s.samples)} samples)\n")
+            t.append(f"Jitter    {s.jitter:.1f} ms\nICMP loss {s.loss:.0f}%  ({len(s.ping_samples)} probes)\n" if s.loss is not None else f"Jitter    —\nICMP loss N/A (ICMP may be filtered; {len(s.ping_samples)} probes)\n")
             if len(s.round_avgs) > 1:
                 t.append("Rounds    " + " ".join("✘" if v is None else f"{v:.0f}" for v in s.round_avgs) + " ms\n")
         else:
