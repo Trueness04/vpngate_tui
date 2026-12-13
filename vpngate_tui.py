@@ -316,9 +316,27 @@ async def udp_exchange(ip, port, payload, timeout):
 
 
 def ovpn_reset(sid: bytes, tcp: bool) -> bytes:
-    """OpenVPN P_CONTROL_HARD_RESET_CLIENT_V2 (opcode 7). Server answers with opcode 8 containing our session id."""
-    body = bytes([7 << 3]) + sid + b"\x00" + b"\x00\x00\x00\x00"
+    """Build a valid OpenVPN P_CONTROL_HARD_RESET_CLIENT_V2 probe."""
+    if len(sid) != 8:
+        raise ValueError("OpenVPN session ID must be 8 bytes")
+    body = bytes([7 << 3]) + sid + struct.pack("!I", 0)
     return struct.pack("!H", len(body)) + body if tcp else body
+
+
+def ovpn_reset_reply(data: Optional[bytes], sid: bytes, tcp: bool) -> bool:
+    """Accept only a server hard-reset reply for this exact session."""
+    if not data:
+        return False
+    if tcp:
+        if len(data) < 2:
+            return False
+        size = struct.unpack("!H", data[:2])[0]
+        if size < 13 or size > len(data) - 2:
+            return False
+        data = data[2:2 + size]
+    if len(data) < 13:
+        return False
+    return ((data[0] >> 3) & 0x1F) == 8 and data[1:9] == sid
 
 
 async def ovpn_sample(s: Server, timeout: float):
@@ -326,7 +344,7 @@ async def ovpn_sample(s: Server, timeout: float):
     sid = os.urandom(8)
     if s.proto == "udp":
         data, rtt = await udp_exchange(s.ip, s.port, ovpn_reset(sid, False), timeout)
-        ok = data is not None and sid in data
+        ok = ovpn_reset_reply(data, sid, False)
         return (rtt if ok else None), ok
     t0 = time.perf_counter()
     try:
@@ -339,7 +357,7 @@ async def ovpn_sample(s: Server, timeout: float):
         w.write(ovpn_reset(sid, True))
         await w.drain()
         data = await asyncio.wait_for(r.read(64), timeout)
-        ok = sid in data
+        ok = ovpn_reset_reply(data, sid, True)
     except Exception:
         pass
     await _aclose(w)
